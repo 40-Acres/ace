@@ -121,6 +121,7 @@ definition instantExit(method f) returns bool =
 
 // The vault consents to an extension that runs a loan past its expiry only while idle covers the standing requests' worth,
 // or a stored trough hold already shuts entry (`AceVaultNav.shutByHoldAlone`, which the harness calls directly as `holdOnly`).
+// The hold is hub-ask only: a door vault never stores one, so for a door vault the second rule below is the whole gate.
 rule anExtensionPastExpiryNeedsCoveredExits(env e, VaultLivenessHarness.Extension x, bytes data) {
     scene(e);
 

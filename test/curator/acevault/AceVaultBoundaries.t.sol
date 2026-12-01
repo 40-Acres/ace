@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.36;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {LoanClosed} from "../../../src/ace/hub/Borrower.sol";
 import {LoanMath} from "../../../src/ace/hub/libraries/LoanMath.sol";
 import {MarketParams} from "../../../src/ace/hub/Types.sol";
@@ -90,17 +91,18 @@ contract AceVaultBoundariesTest is AceVaultRig {
 
     // ---- AceVault's own legs at their edges ----
 
-    /// @notice The price leg admits a record exactly at the market's price: the extension lands, and the hub's preview agrees on both sides of it.
-    function test_ARecordExactlyAtThePriceStillExtends() public {
+    /// @notice The price leg admits a record whose BUFFERED minimum is exactly the market's price: the extension lands, and the preview agrees on both sides.
+    function test_ARecordExactlyAtTheBufferedLineStillExtends() public {
         uint256 loanId = _borrow(MIN_TENOR);
         MarketParams memory mp = _mp(loanId);
         _toWindow(loanId);
-        record.setMinPrice(mp.price - 1);
+        uint256 line = Math.mulDiv(mp.price, 10_000, 10_000 - BUFFER_BPS, Math.Rounding.Ceil); // the least record whose buffered minimum covers the price
+        record.setMinPrice(line - 1);
         (bool price,,) = ace.tryExtend(loanId, 0, "", borrower);
         assertFalse(price, "CONTROL: one atom under, the vault would not lend");
-        record.setMinPrice(mp.price);
+        record.setMinPrice(line);
         (bool p2,,) = ace.tryExtend(loanId, 0, "", borrower);
-        assertTrue(p2, "at the price both legs answer yes");
+        assertTrue(p2, "at the buffered line both legs answer yes");
         uint64 expiry = read.loan(loanId).expiry;
         uint256 fee = LoanMath.originationFee(ace.debtOf(loanId), MIN_TENOR, mp.lenderAprBps);
         usdc.mint(borrower, fee);

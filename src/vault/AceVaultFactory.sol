@@ -38,7 +38,7 @@ contract AceVaultFactory {
     /// @notice Deploy and register one vault at `predict(msg.sender, userSalt)`, its seed pulled from the caller to that address first.
     /// @notice The caller approves this factory for `cfg.seed` of `cfg.asset`; a short allowance or balance deploys nothing.
     /// @param creationCode The vault's linked creation code, which must hash to `CODE_HASH`.
-    /// @param cfg The base's write-once config, naming `HUB`.
+    /// @param cfg The base's config, naming `HUB`.
     /// @param pc The product, whose contracts must already name the predicted address as their vault.
     /// @param caps The caps live from the first block.
     /// @param userSalt Any salt; the address is bound to the caller as well, so no other sender can take it.

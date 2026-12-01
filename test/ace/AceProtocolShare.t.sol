@@ -332,7 +332,7 @@ contract AceProtocolShareTest is Test {
         assertEq(read.feeEscrowOf(a), twin.read.feeEscrowOf(b), "fixture: both loans booked the same escrow");
 
         _setShare(0);
-        vm.warp(block.timestamp + 11 days);
+        vm.warp(vm.getBlockTimestamp() + 11 days);
         assertEq(read.earlyExitRefund(a), twin.read.earlyExitRefund(b), "the refund owed does not read the share");
 
         _repay(ace, a, 3_000e6);
@@ -413,9 +413,9 @@ contract AceProtocolShareTest is Test {
     function _assertDrawMoreAt(uint256 s) internal {
         uint256 loanId = _openOn(ace, pm, id, P, TEN30);
         _setShare(s);
-        vm.warp(block.timestamp + 3 days);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
         uint256 amount = 5_000e6;
-        uint64 term = read.loan(loanId).expiry - uint64(block.timestamp);
+        uint64 term = read.loan(loanId).expiry - uint64(vm.getBlockTimestamp());
         uint256 fee = AllInFeeSpec.feeAllIn(amount, term, RATE, s);
 
         (bool ok,, uint256 quoted,) = ace.tryDrawMore(loanId, amount, OFF, borrower);
@@ -435,8 +435,8 @@ contract AceProtocolShareTest is Test {
         address who = viaPermit ? payer : borrower;
         uint256 loanId = viaPermit ? _openPermitLoan() : _openOn(ace, pm, id, P, TEN30);
         _setShare(s);
-        vm.warp(block.timestamp + 5 days);
-        uint64 added = uint64(block.timestamp) + TEN30 - read.loan(loanId).expiry;
+        vm.warp(vm.getBlockTimestamp() + 5 days);
+        uint64 added = uint64(vm.getBlockTimestamp()) + TEN30 - read.loan(loanId).expiry;
         uint256 fee = AllInFeeSpec.feeAllIn(read.debtOf(loanId), added, RATE, s);
 
         (bool ok,, uint256 quoted) = ace.tryExtend(loanId, 0, "", who);
@@ -468,7 +468,7 @@ contract AceProtocolShareTest is Test {
         uint256 rate = away ? RATE + 365 : RATE;
         uint256 loanId = _openOn(ace, pm, id, P, TEN30);
         _setShare(s);
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
 
         uint256 newP = 20_000e6;
         uint256 fee = AllInFeeSpec.feeAllIn(newP, TEN30, rate, s);
@@ -553,7 +553,7 @@ contract AceProtocolShareTest is Test {
     uint256 internal nonce; // one Permit2 nonce per signature in a test
 
     function _blob(address token, uint256 amt) internal returns (bytes memory) {
-        uint256 deadline = block.timestamp + 1 hours;
+        uint256 deadline = vm.getBlockTimestamp() + 1 hours;
         MockPermit2 p2 = MockPermit2(PERMIT2);
         uint256 n = nonce++;
         bytes32 structHash = keccak256(

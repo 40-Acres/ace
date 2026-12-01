@@ -12,7 +12,6 @@ import {Terms} from "../../../src/vault/libraries/AceVaultFlows.sol";
 import {CuratorTerms, CuratorTermsConfig, Listing, Row} from "../../../src/vault/curated/CuratorTerms.sol";
 import {IAceVaultDoor} from "../../../src/interfaces/IAceVaultDoor.sol";
 import {RefinanceRequest} from "../../../src/interfaces/IVaultTerms.sol";
-import {IRollPolicy} from "../../../src/interfaces/IRollPolicy.sol";
 import {AceVaultBaseRig} from "./AceVaultBaseRig.sol";
 import {VaultSeed} from "../../utils/VaultSeed.sol";
 
@@ -159,13 +158,13 @@ contract CuratorTermsDrawMoreTest is AceVaultBaseRig {
         assertEq(read.debtOf(loanId), PRINCIPAL + AMOUNT, "CONTROL: under a cut buffer the old market tops up");
     }
 
-    /// @notice A record fall that leaves the minimum at the price but its buffered line under it stops a top-up while extensions still consent.
-    function test_ARecordFallUnderTheBufferedLineStopsATopUpNotAnExtension() public {
+    /// @notice A record fall that leaves the minimum at the price but its buffered line under it stops a top-up and an extension alike: one leg.
+    function test_ARecordFallUnderTheBufferedLineStopsATopUpAndAnExtension() public {
         uint256 loanId = _loan();
         _warpBy(1 days);
         record.setMinPrice(_marketOf(loanId).price);
         _topRefused(loanId);
-        assertEq(vault.admitsExtension(_ext(loanId), ""), IRollPolicy.admitsExtension.selector, "the record at the price stopped the extension too");
+        assertEq(vault.admitsExtension(_ext(loanId), ""), bytes4(0), "the record at the price, its buffered line under it, kept the extension");
     }
 
     // ---- the refinance it turns on ----

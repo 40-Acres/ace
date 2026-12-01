@@ -289,15 +289,16 @@ contract CuratorTermsInKindTest is AceVaultBaseRig {
 
     // ---- the lending verbs beyond the borrow ----
 
-    /// @notice An extension consents while the record's minimum covers the market's price, and not once it falls under.
+    /// @notice An extension consents while the record's buffered minimum covers the market's price, and not once it falls under.
     function test_ExtensionsFollowTheRecord() public {
         uint256 loanId = _borrow();
         assertEq(vault.admitsExtension(_ext(loanId), ""), IRollPolicy.admitsExtension.selector, "the record over the price refused the extension");
         uint256 price = _marketOf(loanId).price;
-        record.setMinPrice(price);
-        assertEq(vault.admitsExtension(_ext(loanId), ""), IRollPolicy.admitsExtension.selector, "a record exactly at the price refused the extension");
-        record.setMinPrice(price - 1);
-        assertEq(vault.admitsExtension(_ext(loanId), ""), bytes4(0), "a record under the price consented");
+        uint256 line = Math.mulDiv(price, 10_000, 10_000 - BUFFER_BPS, Math.Rounding.Ceil); // the least record whose buffered minimum covers the price
+        record.setMinPrice(line);
+        assertEq(vault.admitsExtension(_ext(loanId), ""), IRollPolicy.admitsExtension.selector, "a record exactly at the buffered line refused the extension");
+        record.setMinPrice(line - 1);
+        assertEq(vault.admitsExtension(_ext(loanId), ""), bytes4(0), "a record under the buffered line consented");
     }
 
     /// @notice A top-up and a refinance land in kind and move no tracked share.

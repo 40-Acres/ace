@@ -24,7 +24,7 @@ import {IVaultDoor} from "../../interfaces/IVaultDoor.sol";
 import {IVaultTerms, Lend, RefinanceRequest} from "../../interfaces/IVaultTerms.sol";
 
 /// @notice One collateral's lending terms: its price source and buffer, its rate and its terms; the vault holds its cap.
-/// @dev Any `IPersistenceRecord` may price a row; a record minimum under the price blocks an extension.
+/// @dev Any `IPersistenceRecord` may price a row; a buffered minimum under the price blocks an extension.
 struct Row {
     address record; // the windowed minimum a borrow prices off; zero is no row
     uint16 bufferBps; // how far under that minimum the vault lends
@@ -60,26 +60,27 @@ struct CuratorTermsConfig {
 /// @title CuratorTerms
 /// @notice The oracle-priced terms a curator runs on an AceVault: one row per collateral, and the vault lends at the row's record less its buffer.
 /// @notice THE PRICE is the record's windowed minimum less the row's buffer, rounded down onto a 50-tick grid, so nearby borrows share a market.
-/// @notice EVERY MARKET names nobody as borrower, pays no fill fee and no settle bounty, and runs no deleverage band.
+/// @notice EVERY MARKET names nobody as borrower and pays no fill fee and no settle bounty; the base sets no deleverage band, and a product may.
 /// @notice THE MODE IS THE VAULT'S: beside a hub-ask vault its markets sell settled pots at the hub's ask; in kind or as the door they sell none there.
 /// @notice A NEW OR CHANGED ROW waits the timelock and anyone accepts it after; caps are the vault's, and its timelock governs them.
 /// @notice ITS ROOM only tightens the vault's: a pot unsold at the hub holds its row at the record's minimum until it sells or is collected.
-/// @notice AN EXTENSION is consented to while the record admits the market's price and the row still names its record, rate and terms.
+/// @notice AN EXTENSION takes the refinance's legs: the row still names the market's record, rate and terms, and its buffered minimum covers the price.
 /// @notice A REFINANCE keeps the loan's market while the row names it and the buffered minimum covers its price, else today's; a top-up needs the first.
 /// @notice AS THE DOOR anyone collects a forfeit here, and the CURATOR sells it at once, to a buyer it names, at any price over the floor.
 /// @notice IN KIND there is no door: a collect here forwards to the vault's, which takes the pot home, and a sale or cash return refuses `NotDoor`.
-/// @notice THE FLOOR is max(d, min(s, v)): s the units' share of their key's booked value, v their `saleRecord` value, d that less `MAX_SALE_DISCOUNT_BPS`.
-/// @notice Goods worth their booked share fetch at least it, others their record value; it binds on an open key, and an accepted write-off lifts it.
+/// @notice THE FLOOR is max(d, min(s, v')): s the units' share of their key's booked value, v their `saleRecord` value, d that less `MAX_SALE_DISCOUNT_BPS`.
+/// @notice v' is v less the product's sale discount, none in the base, so there the floor is max(d, min(s, v)).
+/// @notice Goods worth their booked share fetch at least it, others v'; it binds on an open key, and an accepted write-off lifts it.
 /// @notice A DARK RECORD leaves the share alone as the floor, since the share reads no price; distressed goods behind one wait for the write-off.
 /// @notice No listing or timelock precedes a sale, and `minOut` is the curator's own bound: a sale under value moves it to the buyer, who may be the curator.
-/// @notice A sale's cash vests at the vault, and an exit while goods sit here prices them at zero.
+/// @notice A sale's cash refills the vault's NAV at once while the loss it recovers stands, and an exit while goods sit here prices them at zero.
 /// @dev A door vault must name a guardian; a lost curator key strands the goods here, with no sale and no write-off, while the exemption still reopens entry.
 /// @dev The sale runs under this contract's lock and outside the vault's: a buyer's callback finds the item's key still open, at its booked value.
 /// @dev A collect onto a key voids its pending write-off, so new defaults delay that escape; a zero cap stops new loans, not a re-term of a live one.
 /// @dev A product whose `borrowTerms` builds a recordless market pins no record, so its goods take the booked share alone, as behind a dark record.
 /// @dev `MIN_PRINCIPAL` and `COVERAGE_WAD` are every market's, fixed at deploy and checked against the hub's genesis rails.
 /// @dev The hub, the asset and the rail are copies of the vault's, taken before it existed; terms whose copy disagrees lend nothing.
-/// @dev A product overrides `borrowTerms`, `refinanceTerms`, `admitsExtension` and `room`, and may call the internal `_names`, `_buffered` and `_market`.
+/// @dev A product overrides `borrowTerms`, `refinanceTerms`, `admitsExtension`, `room` and `_saleDiscountBps`; it may call `_names`, `_buffered`, `_market`.
 /// @dev A product's gate belongs in `_productBeforeLend`, run on every vault lend after the sealed checks, and `admitsExtension`, on every extension.
 /// @dev The two product hooks are `view`, so a product writes no state there; `_productAfterLend` follows the caller check alone; `entryCap` stays sealed.
 contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
@@ -166,7 +167,7 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
     }
 
     /// @notice Submit a collateral's row, new or changed, to go live after the timelock. CURATOR ONLY.
-    /// @notice A record minimum under a market's price blocks its extensions; a new record, rate or tenor stops the old markets' extensions.
+    /// @notice A new record, rate or tenor stops the old markets' extensions; a new buffer judges theirs by today's buffered minimum.
     function submitCollateral(address collateral, Row calldata row) external {
         if (msg.sender != AceVault(VAULT).CURATOR()) revert NotCurator();
         _checkRow(collateral, row);
@@ -229,11 +230,11 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
         t = Terms(0, r.principal, r.tenor == 0 ? w.minTenor : r.tenor, r.minBufferWad);
     }
 
-    /// @notice An extension's price and row legs: the record's windowed minimum at or over the market's price, and the row unchanged in record, rate and terms.
-    /// @dev A buffer edit keeps an old market extending: the price leg still judges it, by the record against the market's price.
+    /// @notice An extension's legs are a refinance's: the row still names the market, and today's buffered minimum is at or over its price.
+    /// @notice So the vault consents to an extension exactly while a refinance would keep the loan's market, in one record read.
     function admitsExtension(Extension calldata e, bytes calldata) public view virtual returns (bool) {
-        if (!_names(_rows[e.dst.collateral], e.dst)) return false;
-        return IPersistenceRecord(e.dst.record).minPrice(e.dst.quote, e.dst.collateral) >= e.dst.price;
+        Row memory w = _rows[e.dst.collateral];
+        return _names(w, e.dst) && _buffered(w, e.dst.collateral) >= e.dst.price;
     }
 
     /// @dev Whether row `w` still names market `mp`: the same record, rate and both tenors.
@@ -358,7 +359,7 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
         emit Sold(item, units, buyer, paid);
     }
 
-    /// @notice Send the cash this door holds to the vault, as a counted donation that vests. PERMISSIONLESS.
+    /// @notice Send the cash this door holds to the vault, as a counted return: at once while a loss stands, else it vests. PERMISSIONLESS.
     /// @dev Through the vault's own `returnProceeds`, under the asset's key, which no market names: it takes the vault's lock, so no lending verb can count it.
     /// @return cash The cash forwarded.
     function forwardCash() external nonReentrant returns (uint256 cash) {
@@ -373,8 +374,9 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
         IAceVaultDoor(VAULT).returnProceeds(key, cash, closes);
     }
 
-    /// @dev The least a sale of `units` of `item` takes: zero on a closed key, else max(d, min(s, v)), each rounded up.
-    /// @dev s is the units' pro-rata share of the key's booked value over the door's balance, v their record value, d that less the discount.
+    /// @dev The least a sale of `units` of `item` takes: zero on a closed key, else max(d, min(s, v')), each rounded up.
+    /// @dev s is the units' pro-rata share of the key's booked value over the door's balance, v their record value, d that value less `MAX_SALE_DISCOUNT_BPS`.
+    /// @dev v' is v, rounded up, less `_saleDiscountBps`, rounded up again: exactly v with no discount, at most an atom over the one-rounding figure.
     /// @dev A `saleRecord` that cannot answer, starved of gas included, leaves the share, which reads no price.
     /// @dev A price too large to discount sets an unpayable floor, so every sale refuses until the write-off.
     function _floor(address item, uint256 units) private view returns (uint256) {
@@ -387,7 +389,15 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
         if (m > type(uint256).max / keep) return type(uint256).max;
         uint256 discounted = Math.mulDiv(units, m * keep, Q96 * 10_000, Math.Rounding.Ceil);
         if (discounted >= share) return discounted;
-        return Math.min(share, Math.mulDiv(units, m, Q96, Math.Rounding.Ceil)); // `discounted` is under `share`, so the record value cannot overflow
+        uint256 value = Math.mulDiv(units, m, Q96, Math.Rounding.Ceil); // `discounted` is under `share`, so the record value cannot overflow
+        uint256 disc = _saleDiscountBps(item);
+        if (disc == 0) return Math.min(share, value); // what the next line returns at no discount, kept so the base floor has no second mulDiv to prove
+        return Math.max(discounted, Math.min(share, Math.mulDiv(value, 10_000 - disc, 10_000, Math.Rounding.Ceil))); // d binds a discount past its rail
+    }
+
+    /// @dev The bps a product takes off the floor's record arm, at most 10000; none in the base, so its floor is max(d, min(s, v)).
+    function _saleDiscountBps(address) internal view virtual returns (uint256) {
+        return 0;
     }
 
     /// @dev `item`'s key at the vault, read raw at the slot `IAceVaultDoor` names for a door: the open flag at bit 248, the booked value in bits 0-183.

@@ -445,7 +445,7 @@ contract AceVaultDoorModeTest is AceVaultDoorRig {
         fd.give(address(coll), 1e6, false);
     }
 
-    /// @notice A closing return with a residue re-opens entry once its cash has vested, and keeps the residue holding the row's room.
+    /// @notice A closing return with a residue re-opens entry, its cash booked at once, and keeps the residue holding the row's room.
     function test_Return_ACloseWithAResidueReopensEntryAndHoldsTheRow() public {
         uint256 a = _defaulted();
         _collect(a);
@@ -455,7 +455,7 @@ contract AceVaultDoorModeTest is AceVaultDoorRig {
         (uint256 v1, bool open,) = _seized(address(coll));
         assertFalse(open, "closed");
         assertEq(v1, v0 - 10e6, "the residue stays booked");
-        _warpBy(VEST_W); // the closing return stored the trough hold one window out, over its 10 USDC
+        _warpBy(VEST_W); // no hold to wait out: the closing return booked its 10 USDC at once, so entry is open before this window too
         _lp(bob, 1e6);
         assertGt(vault.balanceOf(bob), 0, "entry re-opened");
         assertEq(lens.roomOf(address(vault), address(coll)), ROW - _lent(address(coll)) - v1, "the residue holds the row's room");
@@ -482,15 +482,17 @@ contract AceVaultDoorModeTest is AceVaultDoorRig {
         assertEq(v, 0, "cash after a write-off lands on a zeroed key");
     }
 
-    /// @notice Returned cash vests, and lowers the drawdown one for one.
-    function test_Return_CashVestsAndLowersTheDrawdownOneForOne() public {
+    /// @notice Returned cash, while the default's fall stands, books into NAV at once and lowers the drawdown one for one.
+    function test_Return_CashBooksAtOnceAndLowersTheDrawdownOneForOne() public {
         uint256 a = _defaulted();
         _collect(a);
         uint256 dd0 = lens.drawdown(address(vault));
         assertGt(dd0, 0, "premise: the default stepped the drawdown down");
+        uint256 nav0 = vault.totalAssets();
         _give(address(coll), 100e6, false);
         assertEq(lens.drawdown(address(vault)), dd0 - 100e6, "the drawdown falls by the cash");
-        assertGt(vault.unvested(), 0, "and the cash vests");
+        assertEq(vault.unvested(), 0, "the cash vests");
+        assertEq(vault.totalAssets(), nav0 + 100e6, "the cash did not book into NAV at once");
     }
 
     // ---- room ----

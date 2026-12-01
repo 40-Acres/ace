@@ -22,15 +22,16 @@ import {IAceVaultOps} from "../../interfaces/IAceVaultOps.sol";
 import {IPersistenceRecord} from "../../interfaces/IPersistenceRecord.sol";
 import {IVaultTerms, Lend, RefinanceRequest} from "../../interfaces/IVaultTerms.sol";
 import {AceVaultCaps} from "./AceVaultCaps.sol";
+import {AceVaultNav} from "./AceVaultNav.sol";
 import {AceVaultTail} from "./AceVaultTail.sol";
 
-/// @notice Everything a deploy fixes about one vault: EVERY FIELD IS WRITE-ONCE, with no setter, no pause and no upgrade.
+/// @notice Everything a deploy sets for one vault, with no pause and no upgrade: every field is write-once but the fee rate, which the curator moves.
 struct VaultConfig {
     address ace;
     address asset;
     address curator;
     address guardian; // may switch the drain ON and never off, cut caps, and exempt dead pots and goods from entry; in kind not zero
-    uint16 perfFeeBps; // bps of NAV GROWTH past a high-water mark, at most `MAX_PERF_FEE_BPS`, minted as shares; zero charges nothing
+    uint16 perfFeeBps; // the starting bps of NAV GROWTH past a high-water mark, at most `MAX_PERF_FEE_BPS`, minted as shares; zero charges nothing, for life
     uint64 vestWindow; // how long a NAV rise takes to become spendable; railed at both ends, as too short a window opens a repayment sandwich
     uint256 seed; // the least asset the vault's address must hold at construction, at least `MIN_SEED` atoms; all it holds is booked as dead shares
 }
@@ -80,7 +81,7 @@ struct Seizure {
 }
 
 /// @notice A vault's vest, fee, request, exemption and cap state: one ERC-7201 namespace, shared by `AceVault` and its linked libraries.
-/// @dev The caps, the pending caps, `navHigh` and the door's ledger are APPENDED, so every member above keeps its slot.
+/// @dev The caps, the pending caps, `navHigh`, the door's ledger, its refill count and the fee rate are APPENDED, so every member above keeps its slot.
 /// @custom:storage-location erc7201:ace.curatorvault
 struct VaultLayout {
     uint256 feeHighWater; // fee threshold in assets: a collection lifts it to NAV; an entry or an exit carries it per virtual share
@@ -88,7 +89,7 @@ struct VaultLayout {
     uint128 vestBasis; // grossed, read back as basis * (maturity - now) / VEST_WINDOW
     uint64 vestMaturity; // when the deferred gain finishes vesting; it only ever moves LATER
     bool draining; // lending stopped: no placement, no extension, entry shut; packs into the vest's word
-    uint48 troughHold; // zero none; all ones a material loss seen over an unsold pot; else the second the hold lifts by; packs into the vest's word
+    uint48 troughHold; // hub-ask: zero none; all ones a material loss seen over an unsold pot; else the second it lifts by; packs into the vest's word
     uint256 requestedShares; // escrowed shares of every standing request
     mapping(address holder => Request) requests;
     uint256 exemptSettled; // the hub's settled count at the guardian's last dead-pot exemption; any settlement since voids it, and a collect zeroes it then
@@ -97,6 +98,10 @@ struct VaultLayout {
     uint256 navHigh; // gross NAV's high-water: a sync lifts it, an entry adds its cash, an exit or a claim takes its cash; never reset
     mapping(address collateral => Seizure) seized; // door mode: goods handed to the door, keyed by the market's collateral
     uint256 openSeized; // door mode: the keys still open, each shutting entry
+    uint120 deficit; // door mode: NAV the falls over unsold goods took, net of the gain they burnt, that no return has refilled
+    uint120 burntGain; // door mode: the deferred gain those falls burnt, which a return past the deficit vests again
+    bool lossStands; // door mode: a counted fall or a collect stands, so a door's return books at once; a sync with nothing unsold clears all three
+    uint16 perfFeeBps; // bps of NAV growth past the fee high-water; the curator moves it inside one to `MAX_PERF_FEE_BPS`, and zero stays zero
 }
 
 /// @notice What a vault hands `borrow`'s body: the cash, custody, and the bounds it read before resting anything.
@@ -146,7 +151,6 @@ library AceVaultFlows {
     uint256 internal constant ASK_RESERVE = 12_000; // gas a product read keeps back: a cold call's charge plus the worst caller tail, maxMint's
     bytes32 internal constant ROOT = 0xb7a4de03362d20465bcc8b45bb9625cb4abe76f109b674085f908e1bc61c7000; // erc7201:ace.curatorvault
     bytes32 internal constant LENDING = 0xb4c2d4b34891c0765211169272b8bce7558ad3adc06ef150053a535d7120ce00; // erc7201:ace.curatorvault.lending, transient
-    bytes32 internal constant BOOKED = bytes32(uint256(LENDING) + 2); // transient: a door collect's booked rise, read by its trailing sync
 
     /// @notice The vault's state, at its ERC-7201 root.
     function vaultLayout() internal pure returns (VaultLayout storage $) {
@@ -242,22 +246,20 @@ library AceVaultFlows {
     /* ============================== DOOR MODE ============================== */
 
     /// @notice End each named loan of this vault's and hand its pot to the door, booked at its claim, or whole with no record; an empty or taken pot is zero.
-    /// @dev Behind the wrapper's door check and sync; it leaves the booked rise in `BOOKED` for the trailing sync and zeroes an exemption since voided.
+    /// @dev Behind the wrapper's door check and sync; it zeroes an exemption since voided.
     /// @return out The units each id handed over.
     function collectForfeited(uint256[] calldata ids) external returns (uint256[] memory out) {
         (address ace, address asset) = (AceVaultTail.ace(), AceVaultTail.asset());
         IAceLenderOps hub = IAceLenderOps(ace);
         VaultLayout storage $ = vaultLayout();
         out = new uint256[](ids.length);
-        uint256 booked;
         for (uint256 i; i < ids.length; ++i) {
             MarketParams memory mp = hub.idToMarketParams(hub.loanMarket(ids[i]));
             if (mp.lender != address(this) || mp.quote != asset) revert IAceVaultDoor.NotOurLoan();
             endLoan(ace, ids[i]);
             out[i] = _handOver(ace, ids[i]);
-            if (out[i] != 0) booked = Math.saturatingAdd(booked, _book($, ace, ids[i], mp, out[i]));
+            if (out[i] != 0) _book($, ace, ids[i], mp, out[i]);
         }
-        TransientSlot.tstore(TransientSlot.asUint256(BOOKED), booked);
         _voidStaleExemption(hub, asset, $);
     }
 
@@ -271,6 +273,7 @@ library AceVaultFlows {
 
     /// @notice Take `cash` from the door against key `collateral`, and close it from the entry gate if `closes`; only `(collateral, 0, false)` refuses.
     /// @dev The cash is pulled on the door's exact allowance and measured; the key's value falls by it, saturating, whatever the key.
+    /// @dev While the loss stands the cash books into NAV at once, but for the burnt gain it re-covers; else it all vests.
     function returnProceeds(address collateral, uint256 cash, bool closes) external {
         if (cash == 0 && !closes) revert IAceVaultDoor.NothingReturned();
         VaultLayout storage $ = vaultLayout();
@@ -281,6 +284,7 @@ library AceVaultFlows {
             token.safeTransferFrom(msg.sender, address(this), cash);
             if (token.balanceOf(address(this)) - pre != cash) revert IAceVaultDoor.ProceedsShort();
             seizure.value = uint184(Math.saturatingSub(seizure.value, cash));
+            AceVaultNav.refill(cash);
         }
         bool closed = closes && seizure.open;
         if (closed) _close($, seizure);
@@ -326,9 +330,10 @@ library AceVaultFlows {
         return 0;
     }
 
-    /// @dev Book a pot of `units` on its collateral's key, saturating at the record's width, void a pending write-off, open the key, and return the rise.
+    /// @dev Book a pot of `units` on its collateral's key, saturating at the record's width, void a pending write-off, open the key, and stand the loss.
     /// @dev A recorded pot books the claim it retired, `seniorClaim`, since a recorded take above the need is owed no recovery; a recordless pot books whole.
-    function _book(VaultLayout storage $, address ace, uint256 loanId, MarketParams memory mp, uint256 units) private returns (uint256 rise) {
+    /// @dev The loss stands even when unseen income netted the fall away, so the goods' sale still books at once.
+    function _book(VaultLayout storage $, address ace, uint256 loanId, MarketParams memory mp, uint256 units) private {
         address collateral = mp.collateral;
         Seizure storage seizure = $.seized[collateral];
         uint256 was = seizure.value;
@@ -342,8 +347,8 @@ library AceVaultFlows {
             seizure.open = true;
             $.openSeized++;
         }
-        rise = seizure.value - was;
-        emit IAceVaultDoor.Seized(loanId, collateral, units, rise);
+        $.lossStands = true;
+        emit IAceVaultDoor.Seized(loanId, collateral, units, seizure.value - was);
     }
 
     /// @dev Close an open key from the entry gate.

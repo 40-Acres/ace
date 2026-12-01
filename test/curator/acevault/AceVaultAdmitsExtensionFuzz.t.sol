@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.36;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {PolicyRefused, TriggerAboveFloor} from "../../../src/ace/hub/Borrower.sol";
 import {Loan, MarketParams} from "../../../src/ace/hub/Types.sol";
 import {Extension, IRollPolicy} from "../../../src/interfaces/IRollPolicy.sol";
@@ -11,7 +12,7 @@ import {AceVaultRig} from "./AceVaultRig.sol";
 /// @title AceVaultAdmitsExtensionFuzz
 /// @notice The vault as its own roll policy, fuzzed across a caller's ask: one consent, every leg.
 /// @notice The base consents exactly when the market is its own, no drain stands, its caps are open, its tenors sit in the rail, and the product consents.
-/// @notice The curated product's price leg is the record's windowed minimum at or over the price: one high print cannot win it.
+/// @notice The curated product's price leg is the record's windowed minimum, less the row's buffer, at or over the price: one high print cannot win it.
 contract AceVaultAdmitsExtensionFuzzTest is AceVaultRig {
     bytes4 internal constant YES = IRollPolicy.admitsExtension.selector;
 
@@ -41,15 +42,16 @@ contract AceVaultAdmitsExtensionFuzzTest is AceVaultRig {
         assertEq(h.admitsExtension(e, ""), expected ? YES : bytes4(0), "the base's consent is not the conjunction of its legs");
     }
 
-    /// @notice THE PRICE LEG on the shipped AceVault, over every record minimum from zero to twice the price.
-    /// @notice It is `minPrice >= price`, and a persisted fall below the price moves nothing: the leg reads the minimum alone.
+    /// @notice THE PRICE LEG on the shipped AceVault, over every record minimum from zero to twice the price over the buffer.
+    /// @notice It is `minPrice (1 - buffer) >= price`, and a persisted fall below the price moves nothing: the leg reads the minimum alone.
     function testFuzz_ThePriceLegIsTheMinimumAtOrOverThePrice(uint256 mSeed, bool below) public {
         uint256 loanId = _borrow(MIN_TENOR);
         uint256 price = _mp(loanId).price;
-        uint256 m = bound(mSeed, 0, 2 * price);
+        uint256 m = bound(mSeed, 0, Math.mulDiv(2 * price, 10_000, 10_000 - BUFFER_BPS));
         record.setMinPrice(m);
         record.setBelow(below);
-        assertEq(vault.admitsExtension(_ext(loanId), ""), m >= price ? YES : bytes4(0), "the price leg answered other than minPrice >= price");
+        bool covers = Math.mulDiv(m, 10_000 - BUFFER_BPS, 10_000) >= price;
+        assertEq(vault.admitsExtension(_ext(loanId), ""), covers ? YES : bytes4(0), "the price leg answered other than the buffered minPrice >= price");
     }
 
     /// @notice THE CURATOR'S LEGS bind the market's dials: a different record, rate or tenor bound refuses, as a foreign lender does.

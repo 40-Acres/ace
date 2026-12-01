@@ -12,7 +12,7 @@ import {PriceGrid} from "../../../src/vault/libraries/PriceGrid.sol";
 import {_extended} from "../../utils/Extended.sol";
 import {AceVaultRig} from "./AceVaultRig.sol";
 
-/// @notice Vault audit suite rows on the core rig: the vault's own roll policy, refusing an extension on each leg and admitting it on a buffer edit.
+/// @notice Vault audit suite rows on the core rig: the vault's own roll policy, refusing an extension on each leg and admitting it on a buffer cut.
 /// @notice The SCA-01 and V-6 rows went with the vault's roll and its promise bit: no request or drain bracket can withhold a promise that does not exist.
 contract VaultAuditPoCTest is AceVaultRig {
     uint256 internal loanId;
@@ -87,10 +87,10 @@ contract VaultAuditPoCTest is AceVaultRig {
         _expectRefused();
     }
 
-    /// @notice V-2 control: a buffer-only edit still lets the loan extend in place, since the record test already judges the price.
-    function test_V2_Control_ABufferOnlyEditKeepsTheExtension() public {
+    /// @notice V-2 control: a buffer cut still lets the loan extend in place: the row still names the market, and the buffered minimum still covers it.
+    function test_V2_Control_ABufferCutKeepsTheExtension() public {
         Row memory r = _row(address(record));
-        r.bufferBps = 3000;
+        r.bufferBps = 500;
         _relist(r);
         _toWindow(loanId);
         uint64 expiry = read.loan(loanId).expiry;
@@ -98,6 +98,17 @@ contract VaultAuditPoCTest is AceVaultRig {
         vm.prank(borrower);
         ace.extend(loanId, 0, "");
         assertTrue(_extended(read, loanId, expiry), "the loan extended in place");
+    }
+
+    /// @notice V-2: a buffer raise that puts today's buffered minimum under the market's price stops the extension, as it stops a refinance there.
+    function test_V2_ABufferRaiseUnderThePriceStopsTheExtension() public {
+        Row memory r = _row(address(record));
+        r.bufferBps = 3000;
+        _relist(r);
+        _toWindow(loanId);
+        uint256 m = record.minPrice(address(usdc), address(coll));
+        assertLt(Math.mulDiv(m, 10_000 - r.bufferBps, 10_000), _mp(loanId).price, "premise: the raise puts the buffered minimum under the price");
+        _expectRefused();
     }
 }
 

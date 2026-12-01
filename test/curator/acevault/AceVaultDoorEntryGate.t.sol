@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.36;
 
-import {MockStakeVault} from "../../mocks/MockStakeVault.sol";
-import {MockPersistenceRecord} from "../../mocks/MockPersistenceRecord.sol";
 import {AceVault} from "../../../src/vault/AceVault.sol";
-import {AceVaultFlows, Terms} from "../../../src/vault/libraries/AceVaultFlows.sol";
+import {AceVaultFlows} from "../../../src/vault/libraries/AceVaultFlows.sol";
 import {AceVaultDoorRig} from "../vault/AceVaultDoorRig.sol";
 
 /// @dev The lens views these rows read beside the vault's own gates.
@@ -14,20 +12,11 @@ interface IDoorGateLens {
 }
 
 /// @title AceVaultDoorEntryGate
-/// @notice Door mode at the entry gate: the lens names an open key and its hold as the vault does, and an exempted key as open.
-/// @notice A collect keeps an exemption no settlement has voided, and its booked value is the batch's sum, so pots split under the floor still mark.
+/// @notice Door mode at the entry gate: the lens names an open key as the vault does, and a closed or an exempted key as open, with no hold stored.
+/// @notice A collect keeps an exemption no settlement has voided.
 contract AceVaultDoorEntryGateTest is AceVaultDoorRig {
-    uint48 internal constant MARKED = type(uint48).max;
     uint256 internal constant EXEMPT_SETTLED = 5; // the exemption's word, at its offset from `ace.curatorvault`
-
-    MockStakeVault internal coll2; // a collateral on the uncapped wildcard, for a loan too large for the rig's row
-    MockPersistenceRecord internal record2;
-
-    function setUp() public virtual override {
-        super.setUp();
-        coll2 = new MockStakeVault(43);
-        record2 = _record(address(coll2));
-    }
+    uint256 internal constant REFILL = 11; // the refill's word, at its offset from `ace.curatorvault`
 
     // ---- reads ----
 
@@ -41,8 +30,17 @@ contract AceVaultDoorEntryGateTest is AceVaultDoorRig {
         return uint48(_word(2) >> 200);
     }
 
-    function _navMark() internal view returns (uint256) {
-        return _word(1);
+    /// @dev The refill's word: the deficit, the burnt gain, and whether a counted fall stands.
+    function _refill() internal view returns (uint256 deficit, uint256 burnt, bool stands) {
+        uint256 w = _word(REFILL);
+        (deficit, burnt, stands) = (uint120(w), uint120(w >> 120), (w >> 240) & 1 != 0);
+    }
+
+    function _assertCleared(string memory why) internal view {
+        (uint256 deficit, uint256 burnt, bool stands) = _refill();
+        assertEq(deficit, 0, why);
+        assertEq(burnt, 0, why);
+        assertFalse(stands, why);
     }
 
     function _gl() internal view returns (IDoorGateLens) {
@@ -67,27 +65,20 @@ contract AceVaultDoorEntryGateTest is AceVaultDoorRig {
         if (!ok) assertEq(bytes4(err), reason, "the verb refused with another reason");
     }
 
-    function _loanOn(address who, MockStakeVault c, MockPersistenceRecord r, uint256 units, uint256 p) internal returns (uint256 id) {
-        terms.setTerms(_doorMarket(address(c), r), Terms({units: units, principal: p, tenor: 0, minBufferWad: 0}));
-        id = _borrowAs(who, address(c), units, p);
-    }
-
     // ---- the lens reads the door's key ----
 
-    /// @notice An open door key with nothing unsold at the hub reads `InventoryUnsold`; its closing return then reads the hold, to the stored second.
-    function test_DoorEntryGate_AnOpenKeyReadsInventoryUnsoldThenItsHold() public {
+    /// @notice An open door key with nothing unsold at the hub reads `InventoryUnsold`; its closing return then reads open, with no hold stored.
+    function test_DoorEntryGate_AnOpenKeyReadsInventoryUnsoldAndItsClosingReturnReadsOpen() public {
         uint256 loanId = _defaulted();
         _collect(loanId);
         (uint256 hubUnsold,) = ace.lenderUnresolved(address(vault), address(usdc));
         assertEq(hubUnsold, 0, "PREMISE: the pot left the hub for the door");
         assertEq(lens.openSeized(address(vault)), 1, "PREMISE: the door's key is open");
-        assertEq(_hold(), MARKED, "PREMISE: the collect marked the vault");
         assertEq(_parity(AceVault.InventoryUnsold.selector), 0, "an open key named a second");
         (uint256 booked,,) = _seized(address(coll));
         _give(address(coll), booked, true);
-        uint48 held = _hold();
-        assertGt(uint256(held), _now(), "PREMISE: the closing return stored a hold");
-        assertEq(_parity(AceVault.RecoveryVesting.selector), held, "the lens named another second than the stored hold");
+        assertEq(_hold(), 0, "a door vault's closing return stored a trough hold");
+        _parity(bytes4(0));
     }
 
     // ---- an exemption the collect does not void ----
@@ -98,7 +89,8 @@ contract AceVaultDoorEntryGateTest is AceVaultDoorRig {
         vm.prank(stranger);
         ace.forceClose(loanId);
         vault.crank();
-        assertEq(_hold(), MARKED, "PREMISE: the fall marked the vault over the hub's unsold pot");
+        (,, bool stands) = _refill();
+        assertTrue(stands, "PREMISE: the crank counted the fall over the hub's unsold pot");
         (, uint256 s) = ace.lenderUnresolved(address(vault), address(usdc));
         vm.prank(guardian);
         vault.exemptDeadPots(s);
@@ -107,40 +99,8 @@ contract AceVaultDoorEntryGateTest is AceVaultDoorRig {
         assertEq(s2, s, "PREMISE: no settlement since the exemption");
         assertEq(lens.openSeized(address(vault)), 1, "PREMISE: the collect opened the door's key");
         assertEq(_word(EXEMPT_SETTLED), s, "the collect of the very pot the exemption covers voided it");
-        assertEq(_hold(), 0, "PREMISE: the exemption's clear over no pile stored no hold");
+        assertEq(_hold(), 0, "PREMISE: a door vault stores no trough hold");
+        _assertCleared("PREMISE: the collect's sync over the exempted pot left the count standing");
         _parity(bytes4(0));
-    }
-
-    // ---- the booked value is the batch's sum ----
-
-    /// @notice Two pots each booked under one basis point of the mark, collected in one batch under a netted fall, mark on their sum.
-    function test_DoorBooked_TwoSubFloorPotsInOneBatchMarkOnTheirSum() public {
-        uint256 big = _loanOn(borrower, coll2, record2, 800_000e18, 400_000e6);
-        uint256 s1 = _loanOn(stranger, coll, record, 200e18, 100e6);
-        uint256 s2 = _loanOn(stranger, coll, record, 200e18, 100e6);
-        assertEq(read.loan(s2).expiry, read.loan(s1).expiry, "PREMISE: the two small loans lapse together");
-        _warpBy(6 days);
-        vault.crank();
-        _fundFee(borrower);
-        vm.prank(borrower);
-        assertGt(ace.extend(big, 0, ""), 0, "PREMISE: the roll paid a fee at the hub, unseen");
-        _warpTo(read.loan(s1).expiry);
-        uint256 mark = _navMark();
-        vm.startPrank(stranger);
-        ace.forceClose(s1);
-        ace.forceClose(s2);
-        vm.stopPrank();
-        assertGe(vault.grossNav(), mark, "PREMISE: the roll's income nets both falls");
-        uint256[] memory ids = new uint256[](2);
-        (ids[0], ids[1]) = (s1, s2);
-        uint256[] memory out = door.collect(ids);
-        assertEq(out[0], out[1], "PREMISE: the two pots are alike");
-        (uint256 booked,,) = _seized(address(coll));
-        uint256 each = booked / 2;
-        assertEq(booked, 2 * each, "PREMISE: each pot booked the same value");
-        assertLe(each * 10_000, _navMark(), "PREMISE: each pot books at or under one basis point of the mark");
-        assertGt(booked * 10_000, _navMark(), "PREMISE: the two together book over one basis point");
-        assertLe(lens.drawdown(address(vault)) * 10_000, _navMark(), "PREMISE: the drawdown is immaterial, so only the booked sum can mark");
-        assertEq(_hold(), MARKED, "two sub-floor pots collected in one batch did not mark on their sum");
     }
 }

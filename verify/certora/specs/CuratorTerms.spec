@@ -4,8 +4,8 @@
 //   T  the table: a live row changes only at an accept of its own pending row after the timelock; only the curator
 //      submits, the curator or the guardian revokes; every row sits inside the rails `_checkRow` enforces;
 //   H  the hooks and the vault's questions: only the vault calls `beforeLend`/`afterLend`, `beforeLend` admits exactly
-//      its own vault, `admitsExtension` answers exactly the row and record legs, a refinance is priced on the row at or
-//      under the buffered minimum;
+//      its own vault, `admitsExtension` answers exactly the row and buffered-record legs, a refinance's own, and a
+//      refinance is priced on the row at or under the buffered minimum;
 //   P  the price: the record's windowed minimum less the row's buffer, gridded down, on the market these terms build;
 //      a borrow refuses exactly when the collateral is unlisted or the gridded price is zero;
 //   D  the door: only the curator sells; a sale never clears under the floor while the key is open (the 20% discount,
@@ -348,15 +348,18 @@ rule beforeLendAdmitsExactlyItsOwnVault(env e, CuratorTermsHarness.Lend kind, Cu
         "beforeLend admitted a vault these terms were not built for, or refused their own";
 }
 
-// The extension legs, exactly: the row still names the market's record, rate and tenors, and the record's windowed
-// minimum, read for the market's own pair, is at or over the market's price. It never reverts on a live record.
+// The extension legs, exactly, and they are the refinance's: the row still names the market's record, rate and tenors,
+// and the record's windowed minimum for the vault's own pair, less the row's buffer, is at or over the market's price
+// (, H-1). It never reverts on a live record whose row sits in the rails, which every
+// verb preserves (`everyRowSitsInsideTheRails`).
 rule anExtensionIsAdmittedExactlyOnItsRowAndRecord(env e, CuratorTermsHarness.Extension x, bytes data) {
     require x.dst.record == record;
     require e.msg.value == 0;
     CuratorTermsHarness.Row w = rowOf(x.dst.collateral);
+    require w.bufferBps < 10000;
     bool rowSame = w.record == x.dst.record && to_mathint(w.lenderAprBps) == to_mathint(x.dst.lenderAprBps) && w.minTenor == x.dst.minTenor
         && w.maxTenor == x.dst.maxTenor;
-    bool priced = record.priceView(x.dst.quote, x.dst.collateral) >= x.dst.price;
+    bool priced = (record.priceView(cash, x.dst.collateral) * (10000 - to_mathint(w.bufferBps))) / 10000 >= to_mathint(x.dst.price);
 
     bool yes = admitsExtension@withrevert(e, x, data);
     assert !lastReverted, "the extension question reverted";

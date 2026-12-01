@@ -3,6 +3,7 @@ pragma solidity 0.8.36;
 
 import {Test, console2} from "forge-std/Test.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {AceVault} from "../../src/vault/AceVault.sol";
 import {CuratorVaultHandler} from "./CuratorVaultHandler.sol";
 import {IAceVaultLens, VaultLens} from "../utils/VaultLens.sol";
@@ -16,7 +17,7 @@ import {IAceVaultLens, VaultLens} from "../utils/VaultLens.sol";
 /// @notice R4. An instant exit while lending never pays into what the requests hold.
 /// @notice R5. A claim never pays past exitable or under its minimum; under the drain nothing is lendable.
 /// @notice R6. The drain answers its keys, and a lapse lands past the lease and nowhere else.
-/// @notice And: the last holders leave nothing behind, the pile gate holds, the fee-free gap per share moves only by loss, and no verb panics.
+/// @notice And: the last holders leave only dead capital and, past dust, their pile slice; the pile gate holds; the gap moves only by loss; no verb panics.
 /// @dev Config (foundry.toml [invariant]): runs = 256, depth = 32, fail_on_revert = false.
 /// @dev THE QUOTE PROPERTY IS ITS OWN CAMPAIGN: folded into the walk, a revert there would abort every other verdict.
 /// @dev Properties that cannot be views latch into HANDLER ghosts: forge reverts the state an `invariant_` function writes.
@@ -156,6 +157,7 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
     }
 
     /// @notice When every exit-capable share has left, what is left is at most the virtual offset's and the donations' slice.
+    /// @notice A free holding worth nothing still blocks the release, so where one stands the last pay may also leave its own slice of the pile.
     function _invariant_theLastHoldersLeaveNothingBehind() internal view {
         assertFalse(handler.strandBroken(), "strand: the last holders out left value behind");
     }
@@ -364,6 +366,78 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
         invariant_vaultAll();
     }
 
+    /// @notice THE DUST-KEPT LAST OUT, the deep sweep's seed 0x016c1f7a61a5 replayed: a holder who keeps dust forfeits only its own slice of the pile.
+    /// @dev The whole exit is refused `LastOutVesting` and `maxRedeem` reads zero; only a hand-picked all-but-dust redeem leaves the slice behind.
+    function test_aDustKeptLastOutForfeitsOnlyItsOwnSliceOfThePile() public {
+        handler.openLoan(1273318420);
+        handler.settleLoan(4319769314523471527034510681789295418049411521723);
+        handler.donateOneShare(14878);
+        handler.openLoan(52991583110672603126786417656960885773585816875878);
+        handler.windDown();
+        handler.sellInventory(75319063694241198245288321540717660971577584, type(uint256).max - 1);
+        handler.warpLong(4042713946144065);
+        handler.sellInventory(25327415541225248909101344276225252288135082947512933281690271304527044739233, 2479599055399253);
+
+        address cur = vault.CURATOR();
+        (uint256 gross0, uint256 supply0, uint256 pile, uint256 bal) = (vault.grossNav(), vault.totalSupply(), vault.unvested(), vault.balanceOf(cur));
+        assertGt(pile, 0, "PREMISE: the second sale's gain still vests");
+        assertGt(bal, 0, "PREMISE: the curator's fee shares are the last free holding");
+        assertEq(vault.maxRedeem(cur), 0, "maxRedeem offers the last free holder nothing while a gain vests");
+        vm.prank(cur);
+        vm.expectRevert(AceVault.LastOutVesting.selector);
+        vault.redeem(bal, cur, cur);
+        uint256 dustOuts = handler.dustLastOuts();
+
+        handler.redeemPart(207071907586606387664169576583631, type(uint256).max - 2);
+        assertEq(handler.dustLastOuts(), dustOuts + 1, "the all-but-dust redeem was the last out, and it kept its holder dust");
+        assertGt(vault.balanceOf(cur), 0, "the curator kept shares");
+        assertEq(vault.convertToAssets(vault.balanceOf(cur)), 0, "worth nothing");
+
+        uint256 dead = 1e6 + handler.donatedShares() + vault.SEED_SHARES(); // the virtual offset's, the donations' and the seed's shares
+        uint256 deadSlice = Math.mulDiv(gross0, dead, supply0 + 1e6, Math.Rounding.Ceil);
+        uint256 slice = Math.mulDiv(pile, bal, supply0 + 1e6, Math.Rounding.Ceil);
+        assertGt(slice, 0, "PREMISE: the exiter held a slice of the pile");
+        assertEq(vault.grossNav() - deadSlice, slice, "it left past the dead slice exactly the exiter's own slice of the pile");
+        invariant_vaultAll();
+    }
+
+    /// @notice THE DUST-BLOCKED RELEASE, the deep sweep's second walk at seed 0x016c1f7a61a5: a max withdraw leaves dust, and the dust blocks the release.
+    /// @dev The curator's claim of every requested share is then paid net, and it leaves only its own slice of the pile to whoever stays.
+    function test_aDustHoldingBlocksTheReleaseAndTheLastClaimLeavesOnlyItsSlice() public {
+        handler.settleLoan(45573365000280770629473555863173850638706061240487418684963706785954);
+        handler.windDown();
+        handler.sellOutAndEnter(128, 6903);
+        handler.windDown();
+        handler.depositLp(195683782641687012241443563555689763571079825794829237636965552630564, 248300138453172218111255400150630346812421);
+        handler.exitAtQuote(14236);
+        address lp = handler.participantAt(4);
+        assertGt(vault.balanceOf(lp), 0, "the LP's max withdraw left it shares");
+        assertEq(vault.convertToAssets(vault.balanceOf(lp)), 0, "worth nothing");
+
+        handler.openLoan(38408);
+        handler.warpLong(47182216438655243681);
+        handler.crank();
+        handler.requestFee();
+        handler.donateAssets(73599084466450974686191727744698054030672222473770912);
+        address cur = vault.CURATOR();
+        (uint256 gross0, uint256 supply0, uint256 burned) = (vault.grossNav(), vault.totalSupply(), vault.maxClaim(cur));
+        assertGt(burned, 0, "PREMISE: the curator's fee shares are requested and claimable");
+        uint256 dustOuts = handler.dustLastOuts();
+
+        handler.claimMax(195398452605556145);
+        assertEq(vlens.requestedShares(address(vault)), 0, "the curator's claim took every requested share");
+        assertEq(handler.dustLastOuts(), dustOuts + 1, "the claim was the last out, with the LP's dust standing");
+        uint256 pile = vault.unvested();
+        assertGt(pile, 0, "PREMISE: the donation's gain vests past the claim");
+
+        uint256 dead = 1e6 + handler.donatedShares() + vault.SEED_SHARES(); // the virtual offset's, the donations' and the seed's shares
+        uint256 deadSlice = Math.mulDiv(gross0, dead, supply0 + 1e6, Math.Rounding.Ceil);
+        uint256 slice = Math.mulDiv(pile, burned, supply0 + 1e6, Math.Rounding.Ceil);
+        assertGt(slice, 0, "PREMISE: the claimer held a slice of the pile");
+        assertEq(vault.grossNav() - deadSlice, slice, "it left past the dead slice exactly the claimer's own slice of the pile");
+        invariant_vaultAll();
+    }
+
     /// @notice The campaign report, and the coverage guards: a run that tried a verb with a live premise landed it.
     /// @dev Conditional on the run's own tries: forge reverts handler ghosts between runs, so an unconditional guard measures one sequence.
     function afterInvariant() public view {
@@ -390,6 +464,7 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
         console2.log("exempt-and-enter / under a gap", handler.callCount("exemptAndEnter"), handler.gapEntries());
         console2.log("quotes served         ", handler.quotesServed());
         console2.log("last holders out      ", handler.lastOuts());
+        console2.log("  with dust standing  ", handler.dustLastOuts());
         console2.log("  strand / ceiling    ", handler.lastOutStrand(), handler.lastOutCeiling());
         console2.log("share donations       ", handler.shareDonations());
         console2.log("asset donations       ", handler.assetDonations());

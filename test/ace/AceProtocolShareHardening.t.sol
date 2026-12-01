@@ -142,25 +142,25 @@ contract AceProtocolShareHardeningTest is Test {
         expected += AllInFeeSpec.protocolFee(AllInFeeSpec.feeAllIn(P, TEN30, RATE, s[0]), s[0]);
         _assertRevenueAndSolvency(expected);
 
-        vm.warp(block.timestamp + 3 days);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
         _setShare(s[1]);
-        uint64 term = read.loan(a).expiry - uint64(block.timestamp);
+        uint64 term = read.loan(a).expiry - uint64(vm.getBlockTimestamp());
         vm.prank(borrower);
         uint256 fee = ace.drawMore(a, TOP_UP, OFF);
         assertEq(fee, AllInFeeSpec.feeAllIn(TOP_UP, term, RATE, s[1]), "the top-up priced at the share live at its moment");
         expected += AllInFeeSpec.protocolFee(fee, s[1]);
         _assertRevenueAndSolvency(expected);
 
-        vm.warp(block.timestamp + 5 days);
+        vm.warp(vm.getBlockTimestamp() + 5 days);
         _setShare(s[2]);
-        uint64 added = uint64(block.timestamp) + TEN30 - read.loan(a).expiry;
+        uint64 added = uint64(vm.getBlockTimestamp()) + TEN30 - read.loan(a).expiry;
         uint256 debtNow = read.debtOf(a);
         fee = _extend(a);
         assertEq(fee, AllInFeeSpec.feeAllIn(debtNow, added, RATE, s[2]), "the extension priced at the share live at its moment");
         expected += AllInFeeSpec.protocolFee(fee, s[2]);
         _assertRevenueAndSolvency(expected);
 
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
         _setShare(s[3]);
         vm.prank(borrower);
         uint256 b = ace.refinanceTo(MigrateArgs(a, away, NEW_P, TEN30, OFF, 0, address(0)));
@@ -169,7 +169,7 @@ contract AceProtocolShareHardeningTest is Test {
         expected += AllInFeeSpec.protocolFee(fee, s[3]);
         _assertRevenueAndSolvency(expected);
 
-        vm.warp(block.timestamp + 4 days);
+        vm.warp(vm.getBlockTimestamp() + 4 days);
         _setShare(s[4]);
         _repay(b, read.debtOf(b));
         assertFalse(ace.isLiveLoan(b), "fixture: the full repay closed the successor");
@@ -196,8 +196,8 @@ contract AceProtocolShareHardeningTest is Test {
     function _assertDrawMoreSplitAt(uint256 s) internal {
         uint256 loanId = _open(P, TEN30);
         _setShare(s);
-        vm.warp(block.timestamp + 3 days);
-        uint64 term = read.loan(loanId).expiry - uint64(block.timestamp);
+        vm.warp(vm.getBlockTimestamp() + 3 days);
+        uint64 term = read.loan(loanId).expiry - uint64(vm.getBlockTimestamp());
         uint256 fee = AllInFeeSpec.feeAllIn(TOP_UP, term, RATE, s);
         Snap memory b = _snap(loanId);
         uint256 bal = usdc.balanceOf(borrower);
@@ -211,8 +211,8 @@ contract AceProtocolShareHardeningTest is Test {
     function _assertExtendSplitAt(uint256 s) internal {
         uint256 loanId = _open(P, TEN30);
         _setShare(s);
-        vm.warp(block.timestamp + 5 days);
-        uint64 added = uint64(block.timestamp) + TEN30 - read.loan(loanId).expiry;
+        vm.warp(vm.getBlockTimestamp() + 5 days);
+        uint64 added = uint64(vm.getBlockTimestamp()) + TEN30 - read.loan(loanId).expiry;
         uint256 fee = AllInFeeSpec.feeAllIn(read.debtOf(loanId), added, RATE, s);
         Snap memory b = _snap(loanId);
         assertEq(_extend(loanId), fee, "fixture: the extension charged the live share's all-in");
@@ -232,7 +232,7 @@ contract AceProtocolShareHardeningTest is Test {
         uint256 rate = away ? RATE + 365 : RATE;
         uint256 loanId = _open(P, TEN30);
         _setShare(s);
-        vm.warp(block.timestamp + 2 days);
+        vm.warp(vm.getBlockTimestamp() + 2 days);
         uint256 fee = AllInFeeSpec.feeAllIn(NEW_P, TEN30, rate, s);
         uint256 refund = read.earlyExitRefund(loanId);
         uint256 debt = read.debtOf(loanId);

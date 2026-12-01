@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.36;
 
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {Constants} from "../../../src/ace/hub/Constants.sol";
 import {MarketParams} from "../../../src/ace/hub/Types.sol";
 import {AceVault} from "../../../src/vault/AceVault.sol";
@@ -354,7 +355,7 @@ contract CuratorTermsHardeningTest is AceVaultBaseRig {
         vm.stopPrank();
     }
 
-    /// @notice EACH LEG OF THE CONSENT: a changed record, rate or either tenor refuses; a changed buffer does not; the price leg admits at equality.
+    /// @notice EACH LEG OF THE CONSENT: a changed record, rate or either tenor refuses; a buffer cut does not, a raise under the price does; equality admits.
     function test_EachLegOfTheConsent() public {
         uint256 loanId = _borrow();
         Extension memory e = _ext(loanId);
@@ -372,14 +373,22 @@ contract CuratorTermsHardeningTest is AceVaultBaseRig {
         x.dst.maxTenor = RAIL_MAX - 1;
         assertFalse(ct.admitsExtension(x, ""), "a changed longest term consented");
         Row memory moved = _row(address(record));
+        moved.bufferBps = BUFFER_BPS - 500;
+        _submit(address(coll), moved);
+        _warpBy(ROW_LOCK);
+        ct.accept(address(coll));
+        assertTrue(ct.admitsExtension(_ext(loanId), ""), "a buffer cut stopped an old market's extension");
         moved.bufferBps = BUFFER_BPS + 500;
         _submit(address(coll), moved);
         _warpBy(ROW_LOCK);
         ct.accept(address(coll));
-        assertTrue(ct.admitsExtension(_ext(loanId), ""), "a changed buffer stopped an old market's extension");
-        record.setMinPrice(e.dst.price);
-        assertTrue(ct.admitsExtension(_ext(loanId), ""), "a record minimum exactly at the market's price refused");
-        record.setMinPrice(e.dst.price - 1);
-        assertFalse(ct.admitsExtension(_ext(loanId), ""), "a record minimum under the market's price consented");
+        uint256 m = record.minPrice(address(usdc), address(coll));
+        assertLt(Math.mulDiv(m, 10_000 - moved.bufferBps, 10_000), e.dst.price, "premise: the raise puts the buffered minimum under the price");
+        assertFalse(ct.admitsExtension(_ext(loanId), ""), "a buffer raise under the price kept an old market's extension");
+        uint256 line = Math.mulDiv(e.dst.price, 10_000, 10_000 - moved.bufferBps, Math.Rounding.Ceil); // the least record the live buffer admits
+        record.setMinPrice(line);
+        assertTrue(ct.admitsExtension(_ext(loanId), ""), "a record minimum exactly at the buffered line refused");
+        record.setMinPrice(line - 1);
+        assertFalse(ct.admitsExtension(_ext(loanId), ""), "a record minimum under the buffered line consented");
     }
 }

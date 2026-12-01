@@ -73,7 +73,7 @@ contract CuratorVaultWidthsTest is CuratorVaultBase {
 
     /// @dev The fee shares a collection owes, computed with `Math.mulDiv` -- the form the file already uses elsewhere.
     /// @dev INDEPENDENT of the expression under test: it is the fixed arithmetic, not a mirror of the broken one.
-    /// @param bps The vault's own performance fee, which is immutable and not readable off the ABI.
+    /// @param bps The vault's performance fee.
     function _feeSharesOracle(AceVault v, uint256 bps) internal view returns (uint256) {
         uint256 s = v.totalSupply();
         uint256 h = v.feeHighWater();

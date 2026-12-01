@@ -20,7 +20,7 @@ contract AceVaultAuditE8017aTest is AceVaultDoorRig {
 
     /// @notice MEASURE, door trust: the door closes a key with no cash while every unit of the goods is still at the door, and entry reopens at once.
     /// @notice An entrant who lands then shares the booked value the door returns later, after one vest window.
-    /// @dev The door is trusted: the trough hold reads the pile standing at the clear, and a cashless close before a return leaves none to hold.
+    /// @dev The door is trusted: a cashless close clears the count, so a return after it vests to every holder as any gain does.
     function test_Measure_E8017a_ADoorsCashlessCloseLetsAnEntrantShareALaterReturn() public {
         uint256 loanId = _defaulted();
         uint256 pot = _collect(loanId);

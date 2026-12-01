@@ -59,7 +59,7 @@ interface IAceVaultDoor {
     function returnProceeds(address collateral, uint256 cash, bool closes) external;
 
     /// @notice Queue a write-off of `collateral`'s residue, due after the cap timelock. CURATOR ONLY.
-    /// @notice For goods the door cannot sell: accepting it lifts the door's gate over what is left, unasked; a material fall over them still holds entry.
+    /// @notice For goods the door cannot sell: accepting it lifts the door's gate over what is left, unasked, and the fall over them stays a loss.
     function submitWriteOff(address collateral) external;
 
     /// @notice Land a write-off that has waited out the timelock. PERMISSIONLESS.

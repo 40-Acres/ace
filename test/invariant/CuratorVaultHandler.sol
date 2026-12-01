@@ -89,10 +89,11 @@ contract CuratorVaultHandler is CuratorVaultBase {
     bool public emptyLapseLanded; // a lapse of an empty record landed
     bool public dueLapseRefused; // a lapse past the lease of a standing request was refused
     bool public renewMissed; // a request left the lease other than a full lease from now
-    bool public strandBroken; // the last holders out left more behind than the virtual-share offset, the seed and the donations
+    bool public strandBroken; // the last holders out left more than the offset's, seed's and donations' slice, plus their pile slice when dust stood
     uint256 public lastOutStrand; // what was left when every exit-capable share last left
     uint256 public lastOutCeiling; // and what those exits could never have paid out
     int256 public worstStrandMargin; // the closest any last pay came to leaving more than it could not take
+    uint256 public dustLastOuts; // last outs with a free holding worth nothing left standing, judged with the pay's own slice of the pile
     bool internal _marginSeen;
     bool public zeroMovedAnOrder; // a zero-valued verb moved a request, a balance or the vault's cash
     bool public vaultDoorOpened; // a door that must refuse the vault's own balance did not
@@ -300,7 +301,7 @@ contract CuratorVaultHandler is CuratorVaultBase {
         _pays++;
         if (paid > p.h) _clampForgiven += paid - p.h;
         if (_noLive()) _crossedZero = true;
-        if (_allExitCapableSharesGone() && burned != 0) _noteLastOut(p.gross, p.supply);
+        if (_allExitCapableSharesGone() && burned != 0) _noteLastOut(p.gross, p.supply, burned);
     }
 
     /// @dev One claim, recorded: it may never pay past exitable cash or under its minimum.
@@ -475,13 +476,19 @@ contract CuratorVaultHandler is CuratorVaultBase {
 
     /// @dev Weigh what the last pay left behind against what no exit could ever have paid.
     /// @dev Dead capital by construction: the virtual offset's, the genesis seed's and the donated shares' slice of the NAV it priced at.
+    /// @dev A free holding worth nothing still blocks the release, so the pay leaves its own slice of the pile to whoever stays, and no more.
     /// @param preGross The vault's gross NAV before the pay.
     /// @param preSupply The share supply before it.
-    function _noteLastOut(uint256 preGross, uint256 preSupply) internal {
+    /// @param burned The shares the pay burnt.
+    function _noteLastOut(uint256 preGross, uint256 preSupply, uint256 burned) internal {
         lastOuts++;
         uint256 left = vault.grossNav(); // GROSS, never `totalAssets`: a deferral left standing is stranded too
         uint256 dead = VIRT + donatedShares + vault.SEED_SHARES();
         uint256 ceiling = Math.mulDiv(preGross, dead, preSupply + VIRT, Math.Rounding.Ceil) + actors.length + 3;
+        if (vault.totalSupply() != vault.balanceOf(address(vault))) {
+            dustLastOuts++;
+            ceiling += Math.mulDiv(vault.unvested(), burned, preSupply + VIRT, Math.Rounding.Ceil);
+        }
         int256 margin = int256(left) - int256(ceiling);
         if (margin > 0) strandBroken = true;
         if (_marginSeen && margin <= worstStrandMargin) return;
