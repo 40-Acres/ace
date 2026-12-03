@@ -3,6 +3,7 @@ pragma solidity 0.8.36;
 
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {ExtendRig} from "../utils/ExtendRig.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {MarketParams, OpenBounds} from "../../src/ace/hub/Types.sol";
 
 /// @title FairnessHarness
@@ -48,6 +49,7 @@ abstract contract FairnessHarness is ExtendRig {
         uint256 actAmount; // quote for a repay or a deposit; units for an add
         bool noCranks; // the counterfactual where no keeper deleverages
         bool idle; // the counterfactual where no keeper acts before expiry
+        bool darkAtTerm; // the record answers zero from the path's end, so a loan live at expiry waits out the grace and takes the need
     }
 
     struct Outcome {
@@ -67,10 +69,14 @@ abstract contract FairnessHarness is ExtendRig {
         uint256 spent; // quote the borrower paid on its own loan after the open
         uint256 sold; // units the cranks sold
         bool finalized;
+        uint256 owedUnits; // units the close credited the borrower, past the keeper sliver
+        uint256 settledAt; // the 1-based step the loan closed after; the path's length plus one for a close at expiry
+        bool dark; // closed past the grace on a dark record, at the need
     }
 
-    bool internal constant FIXED_933 = true; // the recorded take follows the trigger inside the term, capped at the coverage line
+    bool internal constant FIXED_933 = true; // #933's rows run; its in-term trigger take is superseded by the take at the record
     bool internal constant FIXED_884 = true; // a granted lender can no longer keep an in-band loan crankable past its expiry
+    bool internal constant FIXED_1000 = true; // every recorded market takes the debt at the record at both doors, band or not
 
     uint256 internal constant D = 70_000e6; // the debt every row opens
     uint256 internal constant STEP = 30 minutes; // one print per step
@@ -134,9 +140,14 @@ abstract contract FairnessHarness is ExtendRig {
             _printBps(r.path[i]);
             if (r.act != Act.None && i == r.actAt && !_closed(o.loanId)) _act(r, o);
             if (!r.idle) _keepStep(r, o, _pxOf(r.path[i]));
+            if (o.settledAt == 0 && _closed(o.loanId)) o.settledAt = i + 1;
         }
         o.endPx = _pxOf(r.path[r.path.length - 1]);
-        if (!_closed(o.loanId)) _closeAtTerm(o);
+        if (!_closed(o.loanId)) {
+            o.settledAt = r.path.length + 1;
+            if (r.darkAtTerm) _closeDarkPastGrace(o);
+            else _closeAtTerm(o);
+        }
         _tallyOf(o);
     }
 
@@ -233,14 +244,38 @@ abstract contract FairnessHarness is ExtendRig {
         o.settlePx = o.endPx;
     }
 
+    /// @notice The record answers zero from the path's end; the loan is force-closed once the grace past expiry has run, at the need.
+    function _closeDarkPastGrace(Outcome memory o) internal {
+        rec.setMinPrice(0);
+        _warpAtLeastTo(uint256(read.loan(o.loanId).expiry) + Constants.SETTLE_DARK_GRACE);
+        vm.prank(keeper);
+        ace.forceClose(o.loanId);
+        (o.settlePx, o.dark) = (o.endPx, true);
+    }
+
     function _tallyOf(Outcome memory o) internal view {
         o.debtAtClose = read.loan(o.loanId).debt;
         o.pot = read.invPotOf(o.mid, o.loanId);
         (uint256 resting, uint256 lent, uint256 owed) = read.lenderPools(alice, address(usdc));
         o.lenderQuote = usdc.balanceOf(alice) + resting + lent + owed;
         o.borrowerQuote = usdc.balanceOf(borrower) + read.quoteOwedOf(o.loanId, borrower);
-        o.borrowerUnits = coll.balanceOf(borrower) + read.unitsOwedOf(o.loanId, borrower);
+        o.owedUnits = read.unitsOwedOf(o.loanId, borrower);
+        o.borrowerUnits = coll.balanceOf(borrower) + o.owedUnits;
         o.keeperUnits = read.unitsOwedOf(o.loanId, keeper);
+    }
+
+    /// @notice F6, one settlement: the borrower is credited units only if the lender's take, at the settle print, covers the debt to one unit.
+    function _paysTheLenderFirst(Outcome memory o) internal pure returns (bool) {
+        return o.owedUnits == 0 || _shortfall(o, Mark.Settle) <= _valueAt(1, o.settlePx) + 1;
+    }
+
+    /// @notice N1's restriction: the path never falls from the earlier of the two closes to its end, so neither run's later close sells lower.
+    function _nonDecreasingAfterClose(uint256[] memory path, Outcome memory a, Outcome memory b) internal pure returns (bool) {
+        uint256 from = a.settledAt < b.settledAt ? a.settledAt : b.settledAt;
+        for (uint256 i = from; i < path.length; ++i) {
+            if (path[i] < path[i - 1]) return false;
+        }
+        return true;
     }
 
     function _closed(uint256 loanId) internal view returns (bool) {
@@ -268,26 +303,11 @@ abstract contract FairnessHarness is ExtendRig {
         return o.debtAtClose > seized ? o.debtAtClose - seized : 0;
     }
 
-    /// @notice The seizure-marked shortfall with the trigger clamped to `max(trigger, price / k)`: the settle print lifted by the clamp's gap.
-    /// @dev Inside `k` coverage lines the trigger is at or over `price / k`, the gap is zero, and this is `_shortfall(o, Mark.Settle)` exactly.
-    /// @dev Past them a seizure inside the term takes the coverage line, whole only down to `price / k`: the ruled cap, and the residual this nets.
-    /// @dev A close at expiry takes the need, which has no cap to clamp; the market's price is `par` in this rig.
-    /// @dev The trigger is `k * debt / lot` on the lot pledged at the open, which no crank moves in a band-off run.
-    function _clampedShortfall(Outcome memory o) internal view returns (uint256) {
-        if (!o.finalized) return _shortfall(o, Mark.Settle);
-        uint256 trigger = FullMath.mulDivRoundingUp(K * o.debtAtClose, S, o.lot * 1e18);
-        uint256 clamp = FullMath.mulDiv(par, 1e18, K);
-        uint256 seized = _valueAt(o.pot, o.settlePx + (clamp > trigger ? clamp - trigger : 0));
-        return o.debtAtClose > seized ? o.debtAtClose - seized : 0;
-    }
-
-    /// @notice The ruled in-term take: `ceil(lot * 1e18 / k)` capped at the coverage line, never under the need, never past the lot less the sliver.
-    /// @dev Spelled from the ruling, not the hub: the need ceiled at the price, the line `requiredAt` plus one atom, the sliver the debt's bounty floored.
-    function _cappedTake(uint256 lot, uint256 debt) internal view returns (uint256) {
+    /// @notice The ruled take at a live record print `px`: the debt at it, never under the need, never past the lot less the sliver.
+    /// @dev Spelled from the ruling, not the hub: the need ceiled at the price, the debt ceiled at the print, the sliver the debt's bounty floored.
+    function _takeAtRecord(uint256 lot, uint256 debt, uint256 px) internal view returns (uint256) {
         uint256 need = FullMath.mulDivRoundingUp(debt, S, par);
-        uint256 atTrigger = FullMath.mulDivRoundingUp(lot, 1e18, K);
-        uint256 line = FullMath.mulDivRoundingUp(K * debt, S, par * 1e18) + 1;
-        uint256 take = atTrigger < line ? atTrigger : line;
+        uint256 take = FullMath.mulDivRoundingUp(debt, S, px);
         if (take < need) take = need;
         uint256 sliver = FullMath.mulDiv(debt * BOUNTY, S, 10000 * par);
         if (sliver > lot) sliver = lot;
@@ -314,11 +334,6 @@ abstract contract FairnessHarness is ExtendRig {
     /// @notice The lender's wealth at the path's last price, net of the quote minted for its own act.
     function _lenderWealth(Outcome memory o) internal pure returns (uint256) {
         return o.lenderQuote + _valueAt(o.pot, o.endPx) - o.lenderMinted;
-    }
-
-    /// @notice What a seizure-marked comparison may differ by on a grid path: the debt times two steps over the lower trigger.
-    function _gridTol(uint256 debt, uint256 stepBps, uint256 thetaBps) internal pure returns (uint256) {
-        return FullMath.mulDiv(debt, 2 * stepBps, thetaBps) + 2;
     }
 
     function _glide(uint256 fromBps, uint256 toBps, uint256 stepBps) internal pure returns (uint256[] memory p) {

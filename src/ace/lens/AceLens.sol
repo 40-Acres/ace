@@ -453,8 +453,8 @@ contract AceLens {
 
     /// @notice Collateral this loan must deliver to fill its live claim, at its funding price.
     /// @notice What the coverage line has to keep covered at both doors, which is why that line derives off this.
-    /// @notice Settlement takes at least this where the lot allows: a recordless market and a band-off one inside the term forfeit up to the coverage line.
-    /// @notice A band-on market takes the claim at the record's price instead, which is not previewed here: read the pot after `Finalized` or `ForceClosed`.
+    /// @notice Settlement takes at least this where the lot allows: a recordless market forfeits up to the coverage line.
+    /// @notice A recorded market takes the claim at the record's price instead, which is not previewed here: read the pot after `Finalized` or `ForceClosed`.
     /// @dev ONE CEIL, matching settlement: `LoanAccounting.collateralNeeded` takes the same one, and the two must agree.
     /// @dev Zero once the claim is gone, which reads the same for a repaid loan and a settled one.
     /// @param id The market.
@@ -513,7 +513,7 @@ contract AceLens {
     /// @notice False on a closed loan, without asking the record: `finalize` refuses `LoanClosed` before it reads one.
     /// @notice False with no record: finalize is unreachable there, and the hub answers `NoRecord`.
     /// @notice That is the DISTRESS channel only: a record-less loan still settles at tenor via `forceClose`.
-    /// @notice Band on, also needs the door's price: false while it is dark inside the term or the grace past expiry, true once the grace has run.
+    /// @notice It also needs the door's price: false while it is dark inside the term or the grace past expiry, true once the grace has run.
     /// @notice Reverts `RecordUnreadable` where `finalize` would: the hub's own reads, one word copied.
     function settleable(uint256 loanId) external view returns (bool) {
         (Cfg memory c, uint256 trig, bool closed) = _riskView(loanId);
@@ -522,10 +522,9 @@ contract AceLens {
         return _priceAdmits(loanId, c);
     }
 
-    /// @dev Band on, the price read `finalize` makes, under the hub's budget: live, or the grace run out; an answered zero inside it is false.
+    /// @dev The price read `finalize` makes, under the hub's budget: live, or the grace run out; an answered zero inside it is false.
     /// @dev It restates `Settlement._takePrice`'s dark rule as a bool, which is private to the hub's library; the read itself is shared.
     function _priceAdmits(uint256 loanId, Cfg memory c) private view returns (bool) {
-        if (c.p.deleverageBandBps == 0) return true;
         Loan memory l = loan(loanId);
         if (claimOf(l.market, loanId) == 0) return true;
         (bool answered, uint256 word) = _cappedPrice(c);
@@ -608,8 +607,7 @@ contract AceLens {
 
     /// @notice Whether this market's record currently proves any price at all.
     /// @notice False from a record that cannot price closes every price-gated verb: draws, withdrawal, deleverage, the ask.
-    /// @notice Band off, `finalize` is NOT one: a record answering ZERO may still persist below-ness, so title can move while this reads false.
-    /// @notice Band on, both settle doors are: a dark price refuses them inside the term and for `SETTLE_DARK_GRACE` past expiry.
+    /// @notice Both settle doors are too: a dark price refuses them inside the term and for `SETTLE_DARK_GRACE` past expiry, whatever below-ness says.
     /// @notice False from NO record is a different market entirely -- draws are UNCAPPED, not closed.
     /// @dev `recordStateOf` tells the two apart directly; this is the bool projection of it, nothing more.
     function recordLive(bytes32 id) external view returns (bool) {
@@ -621,14 +619,17 @@ contract AceLens {
     /// @notice `supported` replays genesis's interview of the SOURCE only: the pair affirmed, four reads answered, any declared unit scale this frame.
     /// @notice `price` is the windowed minimum the draw door reads, never the source's last print: `lastObserved` on the source is that.
     /// @notice Zero on a supported source means it answered zero: creatable and inert, every draw refusing `NoRecordPrice` until it prints.
+    /// @notice `minPrice` is read under the hub's `POLICY_GAS`, as every crank and settlement reads it: a source that cannot answer inside it is unsupported.
     /// @dev A pre-flight, never a promise: a source can answer by caller or by block, and a `UNIT_SCALE()` answer too large for genesis to copy passes here.
     /// @dev Never reverts on a source's ANSWER, however failed, short or large: each read goes through `Probe`, which copies one word.
-    /// @dev Forwards all gas, so a source burning it on each of six reads can exhaust the call; a stipend would refuse a costly source genesis admits.
+    /// @dev Genesis reads `minPrice` uncapped, so it admits a source this calls unsupported: that source prices no settlement, and no in-term seizure lands.
+    /// @dev A limit that cannot hand the source the whole budget reverts `RecordGasShort`, as at the hub.
+    /// @dev The other five reads forward all gas, so a source burning it on each can exhaust the call.
     /// @dev `src` is a CANDIDATE the caller names: the least vetted address this contract calls, and a hostile one can break only the caller's own pre-flight.
     function recordFitFor(address src, address quote, address collateral) external view returns (bool supported, uint256 price) {
         (bool ok, uint256 word) = Probe.askWord(src, abi.encodeCall(IPersistenceRecord.supportsPair, (quote, collateral)));
         if (!ok || word != 1) return (false, 0); // genesis decodes a strict bool and requires it true
-        (ok, price) = Probe.askWord(src, abi.encodeCall(IPersistenceRecord.minPrice, (quote, collateral)));
+        (ok, price) = Probe.askWordCapped(src, abi.encodeCall(IPersistenceRecord.minPrice, (quote, collateral)), ACE.POLICY_GAS());
         if (!ok || !_answersTheInterview(src, quote, collateral)) return (false, 0);
         supported = true;
     }

@@ -24,8 +24,9 @@
 //   - THE PRODUCT IS NONE OF THE SCENE'S OWN CONTRACTS.
 // The two never-revert rules add, in `exitable`, the bounds a reachable state has: OZ ERC-20's conservation (each balance
 // read, and each distinct pair and triple of them, within the supply), a supply and gross NAV under 2^128, the requests'
-// escrow within the vault's own balance (`theSeedSharesNeverLeave`), and no in-kind tracker, whose share-move consistency is
-// SAMPLED only (`InKindInvariant`): those two rules cover door and hub-ask vaults.
+// escrow within the vault's own balance (`theSeedSharesNeverLeave`), and no share tracker (in kind or recoveries), whose share-move
+// consistency is SAMPLED only (`InKindInvariant`): those two rules cover plain door and hub-ask vaults. The `InRecoveries`
+// variants at the end take a recoveries vault, tracker on, with that consistency stated as premises; in kind stays out.
 
 using DummyERC20 as token;
 using AceLenderView as hub;
@@ -48,6 +49,12 @@ methods {
     function TERMS() external returns (address) envfree;
     function DOOR() external returns (address) envfree;
     function IN_KIND() external returns (bool) envfree;
+    function tracked() external returns (bool) envfree;
+    function recoveriesWord() external returns (uint256) envfree;
+    function trackedSupplyOf() external returns (uint256) envfree;
+    function heldTracked(address) external returns (uint256) envfree;
+    function lastCheckpointOf(address) external returns (uint48) envfree;
+    function checkpointCountOf(address) external returns (uint256) envfree;
     function PERF_FEE_BPS() external returns (uint16) envfree;
     function VEST_WINDOW() external returns (uint64) envfree;
     function CAP_TIMELOCK() external returns (uint64) envfree;
@@ -92,7 +99,7 @@ function scene(env e) {
     require PERF_FEE_BPS() <= 5000;
     require VEST_WINDOW() >= 3600 && VEST_WINDOW() <= 604800;
     require CAP_TIMELOCK() >= 86400 && CAP_TIMELOCK() <= 1209600;
-    require MIN_TENOR() >= 86400 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
+    require MIN_TENOR() >= 60 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
     require e.block.timestamp > 0 && e.block.timestamp < 2^63;
     require vestMaturity() <= e.block.timestamp + VEST_WINDOW();
     require CURATOR() != 0 && CURATOR() != currentContract;
@@ -104,7 +111,7 @@ function scene(env e) {
 function exitable(env e, address receiver) {
     address owner = e.msg.sender;
     require e.msg.value == 0 && owner != 0 && owner != currentContract;
-    require !IN_KIND() && !guardEntered();
+    require !tracked() && !guardEntered();
     require totalSupply() < 2^128;
     require balanceOf(owner) <= totalSupply();
     require balanceOf(currentContract) + balanceOf(CURATOR()) <= to_mathint(totalSupply());
@@ -276,4 +283,90 @@ rule maxRedeemCanNameShares(env e, address receiver) {
 
     require !mdReverts;
     satisfy s > 0;
+}
+
+// ---- the exit views in a recoveries vault: the share tracker's leg ----
+//
+// A recoveries vault's instant exit runs the share tracker (`AceVaultInKind.moved`) twice, with no loop: the fee mint adds
+// to the curator's tracked balance and the tracked supply, and the burn takes from the owner's and the supply. Each is one
+// `latest()` read, one checkpoint push keyed by this block, and a SafeCast to 208 bits. `exitableInRecoveries` is `exitable`
+// with recoveries mode as its constructor leaves it in place of no tracker, plus the tracker's consistency, each a fact the
+// tracker keeps on every share move from genesis:
+//   - a holder's tracked balance is its shares plus the shares it escrows in a request, so the owner's is at least its balance;
+//   - the tracked supply is every holder's tracked balance summed, so it is at least the owner's and the curator's;
+//   - it is the supply less the vault's shares that are no request's escrow, so it is at most the supply;
+//   - a checkpoint is keyed by the block writing it, so no holder's latest is after this block, and a real block fits the
+//     tracker's uint48 keys;
+//   - a second write in one block replaces that block's checkpoint, so a history holds at most one per block, at most
+//     `block.number`, far under the 2^64 length past which Solidity's storage push panics.
+
+// `exitable` for a recoveries vault, with the tracker's consistency; see above.
+function exitableInRecoveries(env e, address receiver) {
+    address owner = e.msg.sender;
+    require e.msg.value == 0 && owner != 0 && owner != currentContract;
+    require recoveriesWord() != 0 && tracked() && !IN_KIND() && DOOR() != 0 && !guardEntered();
+    require totalSupply() < 2^128;
+    require balanceOf(owner) <= totalSupply();
+    require balanceOf(currentContract) + balanceOf(CURATOR()) <= to_mathint(totalSupply());
+    require owner == CURATOR() || balanceOf(owner) + balanceOf(currentContract) + balanceOf(CURATOR()) <= to_mathint(totalSupply());
+    require requestedShares() <= balanceOf(currentContract);
+    require token.balanceOf(currentContract) < 2^128 && hub.lenderAssets(currentContract, token) < 2^128;
+    require receiver == currentContract || token.balanceOf(receiver) + token.balanceOf(currentContract) <= max_uint256;
+    require heldTracked(owner) >= balanceOf(owner);
+    require heldTracked(owner) <= trackedSupplyOf() && heldTracked(CURATOR()) <= trackedSupplyOf();
+    require trackedSupplyOf() <= totalSupply();
+    require e.block.number > 0 && e.block.number < 2^48;
+    require to_mathint(lastCheckpointOf(owner)) <= to_mathint(e.block.number);
+    require to_mathint(lastCheckpointOf(CURATOR())) <= to_mathint(e.block.number);
+    require checkpointCountOf(owner) <= e.block.number && checkpointCountOf(CURATOR()) <= e.block.number;
+}
+
+// `maxRedeemNeverRevertsAndLands` in a recoveries vault.
+rule maxRedeemNeverRevertsAndLandsInRecoveries(env e, address receiver) {
+    scene(e);
+    exitableInRecoveries(e, receiver);
+
+    uint256 s = maxRedeem@withrevert(e, e.msg.sender);
+    assert !lastReverted && !mdReverts, "maxRedeem reverted";
+
+    redeem@withrevert(e, s, receiver, e.msg.sender);
+    assert !lastReverted && !mdReverts, "a redeem of maxRedeem reverted";
+}
+
+// `maxWithdrawNeverRevertsAndLands` in a recoveries vault.
+rule maxWithdrawNeverRevertsAndLandsInRecoveries(env e, address receiver) {
+    scene(e);
+    exitableInRecoveries(e, receiver);
+
+    uint256 a = maxWithdraw@withrevert(e, e.msg.sender);
+    assert !lastReverted && !mdReverts, "maxWithdraw reverted";
+
+    withdraw@withrevert(e, a, receiver, e.msg.sender);
+    assert !lastReverted && !mdReverts, "a withdraw of maxWithdraw reverted";
+}
+
+// `maxRedeemNeverRevertsAndLandsWhenSettled` in a recoveries vault: no fee, so no mint, and the burn's tracker leg alone.
+rule maxRedeemNeverRevertsAndLandsWhenSettledInRecoveries(env e, address receiver) {
+    scene(e);
+    exitableInRecoveries(e, receiver);
+    require PERF_FEE_BPS() == 0;
+    require vestMaturity() <= e.block.timestamp && to_mathint(navMark()) == grossNav();
+
+    uint256 s = maxRedeem@withrevert(e, e.msg.sender);
+    assert !lastReverted && !mdReverts, "maxRedeem reverted";
+
+    redeem@withrevert(e, s, receiver, e.msg.sender);
+    assert !lastReverted && !mdReverts, "a redeem of maxRedeem reverted";
+}
+
+// witness: in a recoveries vault a nonzero redeem of maxRedeem lands, so the rules above are not passing on exits never taken
+rule aRedeemOfMaxRedeemCanLandInRecoveries(env e, address receiver) {
+    scene(e);
+    exitableInRecoveries(e, receiver);
+
+    uint256 s = maxRedeem(e, e.msg.sender);
+    redeem@withrevert(e, s, receiver, e.msg.sender);
+
+    require !mdReverts;
+    satisfy s > 0 && !lastReverted;
 }

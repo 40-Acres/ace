@@ -203,7 +203,7 @@ library AceVaultNav {
         return Math.saturatingSub(AceVaultFlows.vaultLayout().navHigh, gross);
     }
 
-    /// @dev Whether a hub pot or a door key is unsold with no exemption at the hub's settled count; in kind's open batch is the vault's to add.
+    /// @dev Whether a hub pot is unsold or a door key open, with no exemption at the hub's settled count; a tracked batch is the vault's to add.
     function potsUnsold(address ace, address asset) internal view returns (bool) {
         (uint256 unsoldPots, uint256 settledPots) = IAceLenderOps(ace).lenderUnresolved(address(this), asset);
         VaultLayout storage $ = AceVaultFlows.vaultLayout();

@@ -18,7 +18,7 @@ struct BandDials {
 
 /// @title BandedCuratorTerms
 /// @notice `CuratorTerms` whose every market runs a deleverage band: the five dials ride in each market it builds, fixed at deploy.
-/// @notice A band-on market takes the debt at the record at both settle doors, so the borrower's coverage absorbs a fall before the lender does.
+/// @notice Like every recorded market, banded or not, it takes the debt at the record at both settle doors: the borrower's coverage absorbs a fall first.
 /// @notice THE DOOR FLOOR's record arm sits eps under the record, the crank's own price, so a distressed pot floors at min(s, v (1 - eps)).
 /// @dev The constructor refuses, by name and in genesis' order, every dial set genesis refuses, so each market it builds creates.
 /// @dev Genesis is hub code and cannot be called from here, so its rails are restated; a market refused anyway would lend nothing, never misprice.
@@ -40,7 +40,7 @@ contract BandedCuratorTerms is CuratorTerms {
     uint256 public immutable FLOOR_EPS_BPS; // the crank's discount under the record, and the door floor's on its record arm
     uint256 public immutable PROTOCOL_BPS;
 
-    /// @param c The terms' write-once config.
+    /// @param c The terms' deploy config.
     /// @param listings The collaterals listed at deploy.
     /// @param d Every market's deleverage dials.
     constructor(CuratorTermsConfig memory c, Listing[] memory listings, BandDials memory d) CuratorTerms(c, listings) {
@@ -64,7 +64,13 @@ contract BandedCuratorTerms is CuratorTerms {
     }
 
     /// @notice The base's market and draw, the market carrying the dials.
-    function borrowTerms(address caller, BorrowRequest calldata r, bytes calldata data) public view override returns (MarketParams memory mp, Terms memory t) {
+    function borrowTerms(address caller, BorrowRequest calldata r, bytes calldata data)
+        public
+        view
+        virtual
+        override
+        returns (MarketParams memory mp, Terms memory t)
+    {
         (mp, t) = super.borrowTerms(caller, r, data);
         _band(mp);
     }
@@ -73,6 +79,7 @@ contract BandedCuratorTerms is CuratorTerms {
     function refinanceTerms(address holder, uint256 loanId, RefinanceRequest calldata r, bytes calldata data)
         public
         view
+        virtual
         override
         returns (MarketParams memory mp, Terms memory t)
     {

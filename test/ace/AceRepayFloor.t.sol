@@ -3,6 +3,7 @@ pragma solidity 0.8.36;
 
 import {WarpClock} from "../utils/WarpClock.sol";
 import {Ace} from "../../src/ace/hub/Ace.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {BelowDebtFloor, BufferBelowMin, NoRecordPrice, TriggerAboveFloor} from "../../src/ace/hub/Borrower.sol";
 import {MarketParams, MigrateArgs, OpenBounds} from "../../src/ace/hub/Types.sol";
 import {PositionManager} from "../../src/ace/positions/PositionManager.sol";
@@ -347,7 +348,10 @@ contract AceExtendRecordLegTest is WarpClock {
         assertFalse(ok, "darkness refuses the extension");
         assertEq(why, NoRecordPrice.selector, "by name");
         assertFalse(_extendInLastSecond(loanId, 0), "the verb refuses as its preview does");
-        assertTrue(_settles(loanId), "and forceClose settles the loan");
+        _warpTo(uint256(read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
+        vm.prank(keeper);
+        ace.forceClose(loanId);
+        assertTrue(ace.isClosed(loanId), "and forceClose settles the loan, once the grace has run");
     }
 }
 

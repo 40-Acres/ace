@@ -1,7 +1,7 @@
 // AceVault's BOUNDARY over its forwarded verbs, in a lighter scene. These are VaultBoundary's rules whose property is a check
-// the vault makes on its own storage or its own calls, stated over the thirteen verbs the vault forwards into its linked
+// the vault makes on its own storage or its own calls, stated over the fourteen verbs the vault forwards into its linked
 // libraries: `submitCap`, `submitDelist`, `acceptCap`, `revokePendingCap`, `collectForfeited`, `claim`, `returnProceeds`,
-// `submitWriteOff`, `acceptWriteOff`, `revokeWriteOff`, `extendFor`, `refinanceFor` and `drawMoreFor`. Each VaultBoundary rule here keeps its
+// `submitWriteOff`, `acceptWriteOff`, `revokeWriteOff`, `exemptDeadPots`, `extendFor`, `refinanceFor` and `drawMoreFor`. Each VaultBoundary rule here keeps its
 // name and body, its filter narrowed to those verbs (and `theSeedSharesNeverLeave` its premises), so a verdict here is that rule's verdict on those legs; the two witnesses
 // `aForwardedVerbLandsUnlocked` and `aRaiseQueues` are this scene's own. VaultBoundary keeps every other leg, and every rule
 // whose property reads the hub stand-in's or the title's records.
@@ -86,19 +86,20 @@ function scene(env e) {
     require PERF_FEE_BPS() <= 5000;
     require VEST_WINDOW() >= 3600 && VEST_WINDOW() <= 604800;
     require CAP_TIMELOCK() >= 86400 && CAP_TIMELOCK() <= 1209600;
-    require MIN_TENOR() >= 86400 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
+    require MIN_TENOR() >= 60 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
     require e.block.timestamp > 0 && e.block.timestamp < 2^63;
     require TERMS() != currentContract && TERMS() != token;
     require DOOR() != currentContract && DOOR() != token;
 }
 
-// The thirteen verbs whose bodies the vault runs in a linked library, under its lock.
+// The fourteen verbs whose bodies the vault runs in a linked library, under its lock.
 definition forwarded(method f) returns bool =
     f.selector == sig:submitCap(address, uint192).selector || f.selector == sig:submitDelist(address).selector
     || f.selector == sig:acceptCap(address).selector || f.selector == sig:revokePendingCap(address).selector
     || f.selector == sig:collectForfeited(uint256[]).selector || f.selector == sig:claim(address[], address).selector
     || f.selector == sig:returnProceeds(address, uint256, bool).selector || f.selector == sig:submitWriteOff(address).selector
     || f.selector == sig:acceptWriteOff(address).selector || f.selector == sig:revokeWriteOff(address).selector
+    || f.selector == sig:exemptDeadPots(uint256).selector
     || f.selector == sig:extendFor(uint256, uint256, uint256, bytes, bytes).selector
     || f.selector == sig:refinanceFor(uint256, address, uint256, uint64, uint256, uint256, uint64, uint256, address, bytes).selector
     || f.selector == sig:drawMoreFor(uint256, uint256, uint256, uint256, uint64, bytes).selector;

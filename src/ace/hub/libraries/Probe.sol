@@ -4,7 +4,7 @@ pragma solidity 0.8.36;
 import {Constants} from "../Constants.sol";
 
 error PolicyGasShort(); // the caller's limit leaves the roll-policy ask less than its fixed budget past EIP-150's 1/64: resend with more gas
-error RecordGasShort(); // the caller's limit leaves a band-on settlement's price read less than its fixed budget: resend with more gas
+error RecordGasShort(); // the caller's limit leaves the capped price read, a crank's or a settlement's, less than its fixed budget: resend with more gas
 
 /// @title Probe
 /// @notice The hub's shape for asking a creator-chosen contract a one-word question.

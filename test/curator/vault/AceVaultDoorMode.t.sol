@@ -12,6 +12,7 @@ import {ProductConfig} from "../../../src/vault/libraries/AceVaultCaps.sol";
 import {AceVaultFlows, Terms, VaultConfig} from "../../../src/vault/libraries/AceVaultFlows.sol";
 import {AceVaultTail} from "../../../src/vault/libraries/AceVaultTail.sol";
 import {IAceVaultDoor} from "../../../src/interfaces/IAceVaultDoor.sol";
+import {VaultMode} from "../../../src/interfaces/IVaultTerms.sol";
 import {AceVaultDoorRig, MockDoor} from "./AceVaultDoorRig.sol";
 import {MockTerms} from "./MockTerms.sol";
 import {VaultSeed} from "../../utils/VaultSeed.sol";
@@ -54,21 +55,23 @@ contract AceVaultDoorModeTest is AceVaultDoorRig {
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         MockTerms t = new MockTerms(predicted, address(ace));
         pc.terms = address(t);
-        pc.door = address(0xD00D);
+        t.setMode(address(0xD00D), 0);
         vm.expectRevert(IAceVaultDoor.DoorNotBound.selector);
         new AceVault(_cfg(), pc, _listing(predicted, _caps(UNCAPPED, 0, UNCAPPED)), "x", "x");
 
         predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
         t = new MockTerms(predicted, address(ace));
         MockDoor stray = new MockDoor(address(0xBEEF));
-        (pc.terms, pc.door) = (address(t), address(stray));
+        pc.terms = address(t);
+        t.setMode(address(stray), 0);
         vm.expectRevert(IAceVaultDoor.DoorNotBound.selector);
         new AceVault(_cfg(), pc, _listing(predicted, _caps(UNCAPPED, 0, UNCAPPED)), "x", "x");
 
         predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
         MockDoor bound = new MockDoor(predicted);
         t = new MockTerms(predicted, address(ace));
-        (pc.terms, pc.door, pc.inKind) = (address(t), address(bound), true);
+        pc.terms = address(t);
+        t.setMode(address(bound), VaultMode.IN_KIND);
         vm.expectRevert(IAceVaultDoor.DoorNotBound.selector);
         new AceVault(_cfg(), pc, _listing(predicted, _caps(UNCAPPED, 0, UNCAPPED)), "x", "x");
     }
@@ -78,7 +81,8 @@ contract AceVaultDoorModeTest is AceVaultDoorRig {
         ProductConfig memory pc = _pc();
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         MockTerms t = new MockTerms(predicted, address(ace));
-        (pc.terms, pc.door) = (address(t), address(t));
+        pc.terms = address(t);
+        t.setMode(address(t), 0);
         VaultSeed.fund(_cfg(), predicted);
         AceVault v = new AceVault(_cfg(), pc, _listing(predicted, _caps(UNCAPPED, 0, UNCAPPED)), "x", "x");
         assertEq(v.DOOR(), address(t), "the door is the terms");

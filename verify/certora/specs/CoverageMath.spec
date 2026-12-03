@@ -396,19 +396,9 @@ rule theTriggerFallsWithTheDebtPerUnit(uint256 d0, uint256 c0, uint256 d1, uint2
         "a lower debt per unit raised the trigger";
 }
 
-// O50's in-term take: a trigger at or under the price makes the claim at the trigger, ceil(lot * 1e18 / k), cover the
-// need, so `_marketBound`'s floor at the need is belt-and-braces on every live recorded loan (the trigger stays at or
-// under the price from the open gate on: withdrawals fold at min(price, record) and deleverage only lowers it)
-rule aTriggerAtOrUnderThePriceMakesTheTakeCoverTheNeed(uint256 d, uint256 c, uint256 k, uint256 price) {
-    require d > 0 && d <= max_uint128 && c > 0 && c <= max_uint256 / 10^18 && price > 0;
-    require k >= 105 * 10^16 && k <= 20 * 10^18;
-    require triggerPrice(d, c, k, require_uint256(S())) <= price;
-    mathint atTrigger = (c * 10^18 + k - 1) / k;
-    assert atTrigger >= collateralNeeded(d, price, require_uint256(S())), "the claim at the trigger fell under the need";
-}
-
-// THE BAND-ON TAKE (#944, #945): `_marketBound` takes `mulDivRoundingUp(claim, unitScale, ps)`, which is `collateralNeeded`
-// at the record's price `ps`. It is the debt's worth at `ps` plus at most one ceil atom: whole there, never a unit more.
+// THE RECORDED TAKE (#944, #945, #1000): `_marketBound` takes `mulDivRoundingUp(claim, unitScale, ps)`, which is
+// `collateralNeeded` at the record's price `ps`, band on or off. It is the debt's worth at `ps` plus at most one ceil
+// atom: whole there, never a unit more. (The band-off trigger take and its lemma are deleted with the code.)
 rule theTakeAtTheRecordIsTheDebtThereCeiled(uint256 d, uint256 ps) {
     require d > 0 && d <= max_uint128 && ps > 0;
     mathint take = collateralNeeded(d, ps, require_uint256(S()));
@@ -416,7 +406,7 @@ rule theTakeAtTheRecordIsTheDebtThereCeiled(uint256 d, uint256 ps) {
     assert take <= (d * S()) / ps + 1, "the take at the record passed the debt there by more than one ceil atom";
 }
 
-// ... and it sits strictly under the coverage line at that same price, so a band-on seizure never takes units a withdrawal
+// ... and it sits strictly under the coverage line at that same price, so a recorded seizure never takes units a withdrawal
 // gated at that record would have let the borrower take out (the claim is the debt, O10)
 rule theTakeAtTheRecordSitsUnderTheLineThere(uint256 d, uint256 ps, uint256 k) {
     require d > 0 && d <= max_uint128 && ps > 0 && ps <= 2^224;

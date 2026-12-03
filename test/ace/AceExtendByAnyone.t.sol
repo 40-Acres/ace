@@ -217,10 +217,10 @@ contract AceExtendByAnyoneTest is DrawMoreRig {
 
     /* ============================== #884, flipped ============================== */
 
-    /// @notice #884 flipped: the granted lender cannot extend a loan past its expiry under the price, and the holder keeps book settlement.
-    /// @notice A 70,000 loan at a seventy percent trigger, the record at ninety percent of the price, not distressed.
-    /// @dev On a BAND-OFF market, where settlement at expiry is still the need: band on it takes the debt at the record.
-    function test_884_TheGrantedLenderCannotTakeTheBookSettlementAway() public {
+    /// @notice Under the price nobody extends in the loan's last second: the granted lender and a stranger are both refused `UnderPrice`.
+    /// @notice So the loan runs to expiry, and settlement there takes the debt at the record, never under the need.
+    /// @dev A band-off market, a 70,000 loan at a seventy percent trigger, the record at ninety percent of the price, not distressed.
+    function test_UnderThePriceNoNonHolderExtendsAndExpiryTakesTheDebtAtTheRecord() public {
         MarketParams memory p = _params(alice);
         (p.deleverageFloorEpsBps, p.deleverageBandBps, p.deleverageTargetBps, p.deleverageStopBps, p.deleverageProtocolBps) = (0, 0, 0, 0, 0);
         bytes32 bandOff = ace.createMarket(p);
@@ -236,17 +236,19 @@ contract AceExtendByAnyoneTest is DrawMoreRig {
         _warpTo(uint256(x) - 1);
         _refusedExt(alice, loanId, UnderPrice.selector);
         _refusedExt(stranger, loanId, UnderPrice.selector);
+
         _warpTo(x);
         uint256 units = read.loan(loanId).collateralUnits;
+        uint256 claim = read.claimOf(bandOff, loanId);
         vm.prank(keeper);
         ace.forceClose(loanId);
         assertEq(read.loan(loanId).closedAt, x, "the loan settled at its own expiry");
-        uint256 kept = read.unitsOwedOf(loanId, borrower);
-        uint256 repayEq = FullMath.mulDiv(units, v, S) - debt;
-        assertGt(FullMath.mulDiv(kept, v, S), repayEq, "PREMISE: under the price, settlement at book is the holder's best outcome");
         uint256 need = FullMath.mulDivRoundingUp(debt, S, par);
+        uint256 atRecord = FullMath.mulDivRoundingUp(claim, S, v);
+        assertGt(atRecord, need, "PREMISE: under the price the claim at the record is more than the need");
+        uint256 kept = read.unitsOwedOf(loanId, borrower);
         assertEq(kept + read.invPotOf(bandOff, loanId) + read.unitsOwedOf(loanId, keeper), units, "the lot split three ways");
-        assertEq(read.invPotOf(bandOff, loanId), need, "the lender took exactly the book need");
+        assertEq(read.invPotOf(bandOff, loanId), atRecord, "the lender took max(need, ceil(claim / ps)) at the record");
     }
 
     /// @notice #884 at or above the price: in the band the granted lender is refused `BufferBelowMin` in the loan's last second.

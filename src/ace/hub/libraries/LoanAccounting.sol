@@ -115,7 +115,7 @@ library LoanAccounting {
     /// @dev The units a disposal may size against: the debt-securing portion, less what settlement must keep.
     /// @dev The CAP stays bare `requiredAt` -- the line's slack secures no debt, and capping on it would sell MORE.
     /// @dev The KEEP is the live claims plus the keeper sliver, which settlement takes off the top before them.
-    /// @dev The keep is what settlement must DELIVER, not its take: an in-term recorded take floors at the need on whatever lot is left.
+    /// @dev The keep is what settlement must DELIVER, not its take: a recorded take floors at the need on whatever lot is left.
     /// @dev A recordless take, the line whatever the lot, would under-reserve; only deleverage reads this, and genesis refuses it a recordless band.
     /// @dev Both keep terms fall with the debt, so today's value bounds every post-sale value and no re-check is owed.
     /// @dev Without it a sequence of cranks walks the position under its own funding floor and settlement comes up short.

@@ -82,7 +82,8 @@ contract AceVaultSeniorClaimTest is WarpClock {
         vm.stopPrank();
     }
 
-    /// @dev Open twice the line, repay `pay`, read the need off the hub, and let a stranger settle it inside the term.
+    /// @dev Open twice the line, repay `pay`, read the need off the hub, and let a stranger settle it inside the term at a record of 3/4 the price.
+    /// @dev The take is the debt at the record, so a print under the price is what puts the pot over the need.
     function _settle(uint256 pay) internal returns (Settled memory s) {
         s.price = ace.idToMarketParams(mid).price;
         uint256 k = ace.idToMarketParams(mid).minCoverageWad;
@@ -101,6 +102,7 @@ contract AceVaultSeniorClaimTest is WarpClock {
         }
         s.debt = ace.debtOf(s.id);
         s.need = lens.collateralNeeded(mid, s.id);
+        rec.setMinPrice(s.price * 3 / 4);
         rec.setBelow(true);
         vm.prank(stranger);
         ace.finalize(s.id);

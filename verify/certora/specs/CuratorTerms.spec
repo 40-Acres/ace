@@ -1,6 +1,6 @@
 // `CuratorTerms`, the curated AceVault's terms and, in door mode, its door. `TERMS` is write-once in its vault, so this
 // contract is the curator's whole trust boundary: the collateral table, the price every loan opens at, the room, the
-// hooks, and the sale of seized goods. Five groups:
+// hooks, and the sale of seized goods. Six groups:
 //   T  the table: a live row changes only at an accept of its own pending row after the timelock; only the curator
 //      submits, the curator or the guardian revokes; every row sits inside the rails `_checkRow` enforces;
 //   H  the hooks and the vault's questions: only the vault calls `beforeLend`/`afterLend`, `beforeLend` admits exactly
@@ -12,7 +12,8 @@
 //      raised to the lesser of the units' booked share and their record value), and one at or over it lands; the cash
 //      goes to the vault against the item and nowhere else; the floor's record is
 //      the one the latest collect pinned, and nothing else moves it; stray cash forwards under the asset's key;
-//   R  the room: the vault's cap less what is lent and the unsold pots held at the market record's minimum.
+//   R  the room: the vault's cap less what is lent and the unsold pots held at the market record's minimum;
+//   S  the smallest loan: only SETTINGS moves it, through `setMinPrincipal`, to exactly the asked value inside its rails.
 //
 // The door group's sale callback is `IDoorSaleCallback.onDoorSale`.
 //
@@ -54,7 +55,8 @@ methods {
     function TIMELOCK() external returns (uint64) envfree;
     function MIN_TENOR() external returns (uint64) envfree;
     function MAX_TENOR() external returns (uint64) envfree;
-    function MIN_PRINCIPAL() external returns (uint256) envfree;
+    function minPrincipal() external returns (uint256) envfree;
+    function SETTINGS() external returns (address) envfree;
     function COVERAGE_WAD() external returns (uint256) envfree;
     function saleRecord(address) external returns (address) envfree;
     function rowOf(address) external returns (CuratorTermsHarness.Row) envfree;
@@ -156,10 +158,10 @@ function mulDivFloor(uint256 x, uint256 y, uint256 d) returns uint256 {
 
 definition maxOf(mathint a, mathint b) returns mathint = a > b ? a : b;
 
-// the constructor's rails on the immutables: the timelock in [1 day, 14 days], the tenor rail in [1 day, 365 days]
+// the constructor's rails on the immutables: the timelock in [1 day, 14 days], the tenor rail in [1 minute, 365 days]
 function termsRails() {
     require TIMELOCK() >= 86400 && TIMELOCK() <= 1209600;
-    require MIN_TENOR() >= 86400 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
+    require MIN_TENOR() >= 60 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
 }
 
 function sameRow(CuratorTermsHarness.Row a, CuratorTermsHarness.Row b) returns bool {
@@ -427,7 +429,7 @@ rule thePriceNeverExceedsTheBufferedMinimum(env e, address borrower, CuratorTerm
 }
 
 // THE MARKET THESE TERMS BUILD: the vault's asset as quote, the asked collateral, the row's record, rate and tenors, the
-// vault as lender, the deploy's coverage and smallest loan; nobody as borrower, no fill fee, no settle bounty, no
+// vault as lender, the deploy's coverage and the live smallest loan; nobody as borrower, no fill fee, no settle bounty, no
 // deleverage band; the hub's ask on exactly in hub-ask mode: no door and not in kind. The draw is the asked one, its tenor defaulting
 // to the row's shortest.
 rule theMarketIsTheRowsOwn(env e, address borrower, CuratorTermsHarness.BorrowRequest r, bytes data) {
@@ -438,7 +440,7 @@ rule theMarketIsTheRowsOwn(env e, address borrower, CuratorTermsHarness.BorrowRe
 
     assert mp.quote == ASSET() && mp.collateral == r.collateral && mp.record == w.record && mp.lender == VAULT() && mp.borrower == 0,
         "the market names the wrong tokens, record, lender or borrower";
-    assert mp.minCoverageWad == COVERAGE_WAD() && mp.minPrincipal == MIN_PRINCIPAL() && mp.lenderAprBps == to_mathint(w.lenderAprBps)
+    assert mp.minCoverageWad == COVERAGE_WAD() && mp.minPrincipal == minPrincipal() && mp.lenderAprBps == to_mathint(w.lenderAprBps)
         && mp.minTenor == w.minTenor && mp.maxTenor == w.maxTenor, "the market's terms are not the row's and the deploy's";
     assert mp.fillFeeBps == 0 && mp.settleBountyBps == 0 && mp.deleverageFloorEpsBps == 0 && mp.deleverageBandBps == 0
         && mp.deleverageTargetBps == 0 && mp.deleverageStopBps == 0 && mp.deleverageProtocolBps == 0,
@@ -652,4 +654,24 @@ rule theRoomIsTheCapLessTheLentAndTheParkedPots(env e, CuratorTermsHarness.Marke
     assert !lastReverted, "the room reverted where its sum fits";
     assert unsold == 0 => r == max_uint256, "the room was capped with no unsold pot";
     assert unsold != 0 => to_mathint(r) == (cap > lent + parked ? cap - lent - parked : 0), "the room is not the cap less lent and parked";
+}
+
+// ---- S: the smallest loan ----
+
+// ONLY SETTINGS MOVES THE SMALLEST LOAN: over every verb, a changed figure means `setMinPrincipal`, called by SETTINGS.
+// With SETTINGS zero no real account can move it, so a zero setter fixes the deploy's figure for life.
+rule onlySettingsMovesTheSmallestLoan(env e, method f, calldataarg args) filtered { f -> !f.isView } {
+    uint256 m0 = minPrincipal();
+    f(e, args);
+    assert minPrincipal() != m0 => f.selector == sig:setMinPrincipal(uint256).selector && e.msg.sender == SETTINGS(),
+        "the smallest loan moved outside a SETTINGS set";
+}
+
+// A SET LANDS EXACTLY ITS VALUE, AND ONLY INSIDE THE RAILS THAT READ NO PRICE: two atoms to a uint128's width, from
+// SETTINGS; and one from SETTINGS inside them, sending no value, always lands.
+rule aSetLandsExactlyInsideItsRails(env e, uint256 v) {
+    setMinPrincipal@withrevert(e, v);
+    bool reverted = lastReverted;
+    assert !reverted => e.msg.sender == SETTINGS() && v >= 2 && v <= max_uint128 && minPrincipal() == v, "a set landed off its caller, rail or value";
+    assert e.msg.sender == SETTINGS() && e.msg.value == 0 && v >= 2 && v <= max_uint128 => !reverted, "a set inside its rails reverted";
 }

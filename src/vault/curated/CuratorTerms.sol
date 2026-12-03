@@ -21,7 +21,7 @@ import {IPersistenceRecord} from "../../interfaces/IPersistenceRecord.sol";
 import {Extension} from "../../interfaces/IRollPolicy.sol";
 import {IPriceFrame} from "../../interfaces/IPriceFrame.sol";
 import {IVaultDoor} from "../../interfaces/IVaultDoor.sol";
-import {IVaultTerms, Lend, RefinanceRequest} from "../../interfaces/IVaultTerms.sol";
+import {IVaultTerms, Lend, RefinanceRequest, VaultMode} from "../../interfaces/IVaultTerms.sol";
 
 /// @notice One collateral's lending terms: its price source and buffer, its rate and its terms; the vault holds its cap.
 /// @dev Any `IPersistenceRecord` may price a row; a buffered minimum under the price blocks an extension.
@@ -45,29 +45,34 @@ struct PendingRow {
     uint64 validAt;
 }
 
-/// @notice Everything a deploy fixes about the terms, named so no two figures transpose.
+/// @notice Everything a deploy sets about the terms, named so no two figures transpose.
 struct CuratorTermsConfig {
     address vault; // the one AceVault these terms serve, deployed after them at this address
     address ace; // that vault's hub
     address asset; // that vault's asset
-    uint256 minPrincipal; // every market's floor ticket
+    address settings; // the one caller of `setMinPrincipal`; zero fixes the smallest loan for life
+    uint256 minPrincipal; // the starting floor ticket of every new market
     uint256 coverageWad; // every market's coverage multiple
     uint64 timelock; // how long a new or changed row waits
     uint64 minTenor; // the vault's tenor rail, which every row sits inside
     uint64 maxTenor;
+    bool door; // these terms are the vault's door: seized goods come here and the curator sells them
+    bool inKind; // the vault is in kind: seized goods are paid out to the shares that bore the loss; the vault refuses it beside `door`
 }
 
 /// @title CuratorTerms
 /// @notice The oracle-priced terms a curator runs on an AceVault: one row per collateral, and the vault lends at the row's record less its buffer.
 /// @notice THE PRICE is the record's windowed minimum less the row's buffer, rounded down onto a 50-tick grid, so nearby borrows share a market.
 /// @notice EVERY MARKET names nobody as borrower and pays no fill fee and no settle bounty; the base sets no deleverage band, and a product may.
-/// @notice THE MODE IS THE VAULT'S: beside a hub-ask vault its markets sell settled pots at the hub's ask; in kind or as the door they sell none there.
+/// @notice THE MODE IS THE CONFIG'S: hub-ask markets sell settled pots at the hub's ask; in kind or as the door they sell none there.
 /// @notice A NEW OR CHANGED ROW waits the timelock and anyone accepts it after; caps are the vault's, and its timelock governs them.
+/// @notice THE SMALLEST LOAN is set by SETTINGS alone; a market keeps the figure it opened with, and a refinance into today's market takes the new one.
 /// @notice ITS ROOM only tightens the vault's: a pot unsold at the hub holds its row at the record's minimum until it sells or is collected.
 /// @notice AN EXTENSION takes the refinance's legs: the row still names the market's record, rate and terms, and its buffered minimum covers the price.
 /// @notice A REFINANCE keeps the loan's market while the row names it and the buffered minimum covers its price, else today's; a top-up needs the first.
 /// @notice AS THE DOOR anyone collects a forfeit here, and the CURATOR sells it at once, to a buyer it names, at any price over the floor.
 /// @notice IN KIND there is no door: a collect here forwards to the vault's, which takes the pot home, and a sale or cash return refuses `NotDoor`.
+/// @notice A MATURED LOAN WHOSE RECORD IS DARK is skipped by the collect for up to the hub's dark grace past expiry, and carried at par meanwhile.
 /// @notice THE FLOOR is max(d, min(s, v')): s the units' share of their key's booked value, v their `saleRecord` value, d that less `MAX_SALE_DISCOUNT_BPS`.
 /// @notice v' is v less the product's sale discount, none in the base, so there the floor is max(d, min(s, v)).
 /// @notice Goods worth their booked share fetch at least it, others v'; it binds on an open key, and an accepted write-off lifts it.
@@ -78,10 +83,10 @@ struct CuratorTermsConfig {
 /// @dev The sale runs under this contract's lock and outside the vault's: a buyer's callback finds the item's key still open, at its booked value.
 /// @dev A collect onto a key voids its pending write-off, so new defaults delay that escape; a zero cap stops new loans, not a re-term of a live one.
 /// @dev A product whose `borrowTerms` builds a recordless market pins no record, so its goods take the booked share alone, as behind a dark record.
-/// @dev `MIN_PRINCIPAL` and `COVERAGE_WAD` are every market's, fixed at deploy and checked against the hub's genesis rails.
+/// @dev `COVERAGE_WAD` is every market's, fixed at deploy; it and each `minPrincipal`, deployed or set, clear the hub's genesis rails that read no price.
 /// @dev The hub, the asset and the rail are copies of the vault's, taken before it existed; terms whose copy disagrees lend nothing.
 /// @dev A product overrides `borrowTerms`, `refinanceTerms`, `admitsExtension`, `room` and `_saleDiscountBps`; it may call `_names`, `_buffered`, `_market`.
-/// @dev A product's gate belongs in `_productBeforeLend`, run on every vault lend after the sealed checks, and `admitsExtension`, on every extension.
+/// @dev A product gates a lend in `_productBeforeLend`, after the sealed checks; an extension in `admitsExtension`; a row in `_checkRow`, listed or submitted.
 /// @dev The two product hooks are `view`, so a product writes no state there; `_productAfterLend` follows the caller check alone; `entryCap` stays sealed.
 contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
@@ -94,7 +99,7 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
     error TimelockOutOfBounds();
     error NothingDue(); // nothing pending for this collateral has waited out the timelock
     error PriceZero(); // the record answers no price, or the buffered price falls off the grid
-    error TenorRailOutOfBounds(); // the rail sits outside one day to a year, or its ends cross
+    error TenorRailOutOfBounds(); // the rail sits outside a minute to a year, or its ends cross
     error VaultMismatch(); // the vault runs another hub, asset, tenor rail or door than these terms were built for, so no loan opens
     error GuardianUnset(); // a door vault names no guardian, so nothing could exempt goods that never sell
     error NothingToSell(); // no units, or the vault's own cash, which is never inventory
@@ -103,6 +108,7 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
     error SaleUnderMin(); // the buyer stated no cash, or less than the curator's minOut, so the goods go back
     error UnderFloor(); // the buyer stated less than the floor while the item's key is open
     error SalePaidShort(); // the cash that arrived fell short of the figure the buyer stated
+    error NotSettings(); // only SETTINGS sets the smallest loan
 
     uint64 public constant MIN_TIMELOCK = 1 days;
     uint64 public constant MAX_TIMELOCK = 14 days;
@@ -113,15 +119,18 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
     address public immutable override(IVaultTerms, IVaultDoor) VAULT;
     address public immutable ACE;
     address public immutable ASSET;
-    uint256 public immutable MIN_PRINCIPAL; // every market's floor ticket
+    address public immutable SETTINGS; // the one caller of setMinPrincipal, fixed at deploy; the terms add no wait of their own; zero is nobody
     uint256 public immutable COVERAGE_WAD; // every market's coverage multiple
     uint64 public immutable TIMELOCK; // how long a new or changed row waits
     uint64 public immutable MIN_TENOR; // the vault's rail floor, under which no row lists
     uint64 public immutable MAX_TENOR; // the vault's rail ceiling, over which no row lists
+    address private immutable MODE_DOOR; // the door `vaultMode` names: these terms, or none
+    uint256 private immutable MODE_FLAGS; // the flags `vaultMode` answers: in kind, or none
 
     mapping(address collateral => Row) internal _rows;
     mapping(address collateral => PendingRow) internal _pendingRows;
     mapping(address collateral => address) public saleRecord; // the record a sale's floor prices off: that of the market the latest pot came from
+    uint256 public minPrincipal; // every new market's floor ticket
 
     /// @notice A row was submitted and goes live at `validAt`.
     event SubmitCollateral(address indexed collateral, Row row, uint64 validAt);
@@ -129,22 +138,24 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
     event SetCollateral(address indexed collateral, Row row);
     /// @notice A pending row was dropped.
     event RevokePending(address indexed by, address indexed collateral);
+    /// @notice The smallest loan was set, at deploy or by SETTINGS.
+    event SetMinPrincipal(uint256 minPrincipal);
     /// @notice A seized good was sold for cash; `units` is what was offered up, `paid` what the buyer stated and delivered, now at the vault.
     event Sold(address indexed item, uint256 units, address indexed buyer, uint256 paid);
 
-    /// @param c The terms' write-once config.
+    /// @param c The terms' deploy config.
     /// @param listings The collaterals listed at deploy.
     constructor(CuratorTermsConfig memory c, Listing[] memory listings) {
-        if (
-            c.minPrincipal < 2 || c.minPrincipal > type(uint128).max || c.coverageWad < Constants.MIN_COVERAGE_WAD || c.coverageWad > Constants.MAX_COVERAGE_WAD
-        ) {
-            revert BadTerms();
-        }
+        _checkMinPrincipal(c.minPrincipal);
+        if (c.coverageWad < Constants.MIN_COVERAGE_WAD || c.coverageWad > Constants.MAX_COVERAGE_WAD) revert BadTerms();
         if (c.timelock < MIN_TIMELOCK || c.timelock > MAX_TIMELOCK) revert TimelockOutOfBounds();
         if (c.minTenor < AceVaultCaps.MIN_TENOR_RAIL || c.maxTenor > AceVaultCaps.MAX_TENOR_RAIL || c.minTenor > c.maxTenor) revert TenorRailOutOfBounds();
         HubRatePeriod.requirePerYear(c.ace);
-        (VAULT, ACE, ASSET) = (c.vault, c.ace, c.asset);
-        (MIN_PRINCIPAL, COVERAGE_WAD, TIMELOCK, MIN_TENOR, MAX_TENOR) = (c.minPrincipal, c.coverageWad, c.timelock, c.minTenor, c.maxTenor);
+        (VAULT, ACE, ASSET, SETTINGS) = (c.vault, c.ace, c.asset, c.settings);
+        (COVERAGE_WAD, TIMELOCK, MIN_TENOR, MAX_TENOR) = (c.coverageWad, c.timelock, c.minTenor, c.maxTenor);
+        (MODE_DOOR, MODE_FLAGS) = (c.door ? address(this) : address(0), c.inKind ? VaultMode.IN_KIND : 0);
+        minPrincipal = c.minPrincipal;
+        emit SetMinPrincipal(c.minPrincipal);
         for (uint256 i; i < listings.length; i++) {
             Listing memory l = listings[i];
             _checkRow(l.collateral, l.row);
@@ -194,17 +205,36 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
         emit RevokePending(msg.sender, collateral);
     }
 
+    /// @notice Set the smallest loan of every market built from now, a refinance out of its own market included; open markets keep theirs. SETTINGS only.
+    /// @param value The new smallest loan, at least two atoms and within a uint128.
+    function setMinPrincipal(uint256 value) external {
+        if (msg.sender != SETTINGS) revert NotSettings();
+        _checkMinPrincipal(value);
+        minPrincipal = value;
+        emit SetMinPrincipal(value);
+    }
+
+    /// @dev The two genesis rails on a smallest loan that read no price: a debt floor, its half, of one atom or more, and a uint128's width.
+    function _checkMinPrincipal(uint256 value) internal pure {
+        if (value < 2 || value > type(uint128).max) revert BadTerms();
+    }
+
     /// @dev A row prices the pair off a record that affirms it, never lists the vault's own tokens, carries terms genesis admits, and sits in the rail.
-    function _checkRow(address collateral, Row memory row) internal view {
+    function _checkRow(address collateral, Row memory row) internal view virtual {
         if (row.record == address(0) || collateral == address(0) || collateral == ASSET || collateral == VAULT) revert BadRow();
         if (!IPriceFrame(row.record).supportsPair(ASSET, collateral)) revert BadRow();
         if (row.bufferBps >= 10_000 || row.lenderAprBps < Constants.MIN_LENDER_APR_BPS) revert BadRow();
         if (row.minTenor < MIN_TENOR || row.maxTenor < row.minTenor || row.maxTenor > MAX_TENOR) revert BadRow();
         if (!LoanMath.feeFundable(row.lenderAprBps, row.maxTenor)) revert BadRow();
-        if (LoanMath.originationFee(MIN_PRINCIPAL, row.maxTenor, row.lenderAprBps) >= MIN_PRINCIPAL) revert BadRow();
+        if (LoanMath.originationFee(minPrincipal, row.maxTenor, row.lenderAprBps) >= minPrincipal) revert BadRow();
     }
 
     // ---- the answers the vault asks ----
+
+    /// @notice The mode the config named: these terms as the door, in kind, or hub-ask for neither.
+    function vaultMode() external view virtual returns (address, uint256) {
+        return (MODE_DOOR, MODE_FLAGS);
+    }
 
     /// @notice The row's market at the gridded buffered minimum, and the asked draw; the tenor defaults to the row's shortest.
     /// @dev The market sells at the hub's ask only in hub-ask mode, by `AceVaultCaps.hubAsk`: the expression the base checks every borrow against.
@@ -260,7 +290,7 @@ contract CuratorTerms is IVaultTerms, IVaultDoor, ReentrancyGuardTransient {
         mp.lenderAprBps = w.lenderAprBps;
         mp.minTenor = w.minTenor;
         mp.maxTenor = w.maxTenor;
-        mp.minPrincipal = MIN_PRINCIPAL;
+        mp.minPrincipal = minPrincipal;
         mp.lender = VAULT;
         AceVault v = AceVault(VAULT);
         mp.inventoryAsk = AceVaultCaps.hubAsk(v.IN_KIND(), v.DOOR());

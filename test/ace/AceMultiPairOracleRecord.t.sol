@@ -3,6 +3,7 @@ pragma solidity 0.8.36;
 
 import {WarpClock} from "../utils/WarpClock.sol";
 import {Ace} from "../../src/ace/hub/Ace.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {Loan, MarketParams, OpenBounds} from "../../src/ace/hub/Types.sol";
 import {NoRecordPrice} from "../../src/ace/hub/Borrower.sol";
 import {NotSettleable} from "../../src/ace/hub/Settlement.sol";
@@ -160,7 +161,7 @@ contract AceMultiPairOracleRecordTest is WarpClock {
         assertEq(_snapshot(idC, c), beforeC, "market C is byte-identical through A's settlement");
     }
 
-    /// @notice A dead feed on one pair fails that pair closed; the others keep lending, and A still settles at maturity.
+    /// @notice A dead feed on one pair fails that pair closed; the others keep lending, and A still settles at maturity, once the grace has run.
     function test_FeedDeathOnPairA_FailsClosed_OthersLend_MaturityStillSettles() public {
         uint256 a = _open(idA, weth, 10e18, 4_500e6);
         ethUsd.setReverting(true);
@@ -181,8 +182,8 @@ contract AceMultiPairOracleRecordTest is WarpClock {
         assertEq(read.loan(c).debt, 4_500e18, "pair C too");
 
         Loan memory l = read.loan(a);
-        _warpTo(uint256(l.expiry) + 1);
-        ace.forceClose(a); // maturity reads no price: tenor bounds the outage
+        _warpTo(uint256(l.expiry) + Constants.SETTLE_DARK_GRACE);
+        ace.forceClose(a); // past the grace a dark price takes the need: tenor plus the grace bounds the outage
         assertTrue(read.loan(a).closedAt != 0, "expiry settles regardless of the record");
     }
 

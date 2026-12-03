@@ -10,9 +10,8 @@ import {Constants} from "../../ace/hub/Constants.sol";
 import {LoanMath} from "../../ace/hub/libraries/LoanMath.sol";
 import {MarketParams} from "../../ace/hub/Types.sol";
 import {Extension} from "../../interfaces/IRollPolicy.sol";
-import {IVaultTerms, Lend, RefinanceRequest} from "../../interfaces/IVaultTerms.sol";
+import {IVaultTerms, Lend, RefinanceRequest, VaultMode} from "../../interfaces/IVaultTerms.sol";
 import {AceVault} from "../AceVault.sol";
-import {AceVaultCaps} from "../libraries/AceVaultCaps.sol";
 import {BorrowRequest, Terms} from "../libraries/AceVaultFlows.sol";
 import {AceVaultInKind} from "../libraries/AceVaultInKind.sol";
 import {PriceGrid} from "../libraries/PriceGrid.sol";
@@ -120,6 +119,7 @@ contract InKindTerms is IVaultTerms, EIP712 {
     event RevokePending(address indexed by, address indexed collateral);
 
     uint64 public constant QUOTE_TTL = 5 minutes; // a quote or roll quote is live from issuedAt through issuedAt + QUOTE_TTL
+    uint64 internal constant MIN_TENOR_RAIL = 1 days; // the terms' own rail floor, a day, above the vault base's minute
     bytes32 internal constant QUOTE_TYPEHASH =
         keccak256("Quote(address collateral,address borrower,uint256 price,uint256 maxPrincipal,uint64 maxTenor,uint256 nonce,uint64 issuedAt)");
     bytes32 internal constant ROLL_TYPEHASH = keccak256("RollQuote(uint256 loanId,uint64 expiry,uint256 price,uint64 issuedAt)");
@@ -146,7 +146,7 @@ contract InKindTerms is IVaultTerms, EIP712 {
         ) {
             revert BadTerms();
         }
-        if (c.minTenor < AceVaultCaps.MIN_TENOR_RAIL || c.maxTenor > AceVaultInKind.MAX_TENOR_RAIL || c.minTenor > c.maxTenor) revert TenorRailOutOfBounds();
+        if (c.minTenor < MIN_TENOR_RAIL || c.maxTenor > AceVaultInKind.MAX_TENOR_RAIL || c.minTenor > c.maxTenor) revert TenorRailOutOfBounds();
         (VAULT, ASSET, MIN_PRINCIPAL, COVERAGE_WAD, MIN_TENOR, MAX_TENOR) = (c.vault, c.asset, c.minPrincipal, c.coverageWad, c.minTenor, c.maxTenor);
         _seat(c.appraiser);
         for (uint256 i; i < listings.length; ++i) {
@@ -156,6 +156,11 @@ contract InKindTerms is IVaultTerms, EIP712 {
             _rows[l.collateral] = l.row;
             emit SetRow(msg.sender, l.collateral, l.row);
         }
+    }
+
+    /// @notice In kind, with no door: a default is paid out to the shares that bore it, never sold.
+    function vaultMode() external pure virtual returns (address, uint256) {
+        return (address(0), VaultMode.IN_KIND);
     }
 
     // ---- the table ----

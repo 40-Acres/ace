@@ -3,6 +3,7 @@ pragma solidity 0.8.36;
 
 import {WarpClock} from "../utils/WarpClock.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {Ace} from "../../src/ace/hub/Ace.sol";
 import {AceLens} from "../../src/ace/lens/AceLens.sol";
@@ -61,7 +62,7 @@ contract AceStagedSettlementHandler is WarpClock {
     /// @dev 1 units not conserved, 2 claim survived, 3 lent did not fall by the claim, 4 shortfall record wrong,
     /// @dev 5 the market's loss total did not move with the record, 6 a short settle paid the defaulted borrower,
     /// @dev 7 a `forceClose` on an expired live loan reverted, or returned and left it live; from expiry it must always settle.
-    /// @dev 8 an in-term recorded take off [need, min(line, claim at trigger)] or short at max(trigger, price / k), 9 a recorded take from expiry not the need.
+    /// @dev 8 a recorded take that was not the debt at the record's print, never under the need, capped at the lot less the sliver.
     uint8 public settleCode;
     uint256 public settleLoanId;
     uint256 public settleExpected;
@@ -71,22 +72,16 @@ contract AceStagedSettlementHandler is WarpClock {
     uint256[2] public settlesCovered; // per path: settles the units covered
     uint256 public forfeits; // recordless settles whose market took more than the claim's need
     uint256 public baselineShort; // short settles the baseline landed, so a report can tell the fuzzer's own from them
-    uint256 public recordedSpreads; // `overPledgeThenSettle`'s in-term recorded settles whose take passed the need: the take follows the trigger
-    uint256 public recordedCapArm; // of those, the settles the coverage line capped
-    uint256 public recordedTriggerArm; // of those, the settles whose take was the claim at the trigger itself
-    uint256 public recordedAtTenor; // `overPledgeThenSettle`'s settles from the expiry second, each of which took exactly the need
+    uint256 public recordedAtRecord; // `overPledgeThenSettle`'s recorded settles, any door and any clock, whose take at the record passed the need
 
     /// @dev What a recorded settle's take is checked against, read the instant before it.
     struct Take {
         uint256 units; // the lot, before the sliver
         uint256 claim; // the live claim, which is the debt
         uint256 need; // the claim's need at the price
-        uint256 line; // the coverage line on the claim at the price, the in-term take's cap
-        uint256 atTrigger; // ceil(units * 1e18 / k), the claim at the trigger
-        uint256 trig; // the loan's trigger price
+        uint256 sliver; // the keeper's debt-sized cut, off the top of the lot
+        uint256 ps; // the record's print the settle reads
         uint256 pot; // the pot before the settle
-        uint256 expiry; // the loan's expiry second
-        bool inTerm; // the settle landed before it
     }
 
     /// @dev What one settle is checked against, taken before it runs.
@@ -166,16 +161,16 @@ contract AceStagedSettlementHandler is WarpClock {
         _baselineRecordedTake();
     }
 
-    /// @dev The recorded spread on both arms before the fuzzer runs: two lines takes the cap's arm, 1.2 lines the trigger's.
+    /// @dev The recorded spread at the record before the fuzzer runs: two lines and 1.2 lines, each seized in the term at the action's print.
     function _baselineRecordedTake() internal {
         uint256 g = _openIn(recId, borrowers[1], 2_000e6, 20_000);
-        require(g != 0, "BASELINE: the cap-arm open did not land");
+        require(g != 0, "BASELINE: the two-line open did not land");
         _settleRecorded(g, 0);
         uint256 j = _openIn(recId, borrowers[0], 2_000e6, 12_000);
-        require(j != 0, "BASELINE: the trigger-arm open did not land");
+        require(j != 0, "BASELINE: the 1.2-line open did not land");
         _settleRecorded(j, 0);
         _requireLatchClean();
-        require(recordedCapArm > 0 && recordedTriggerArm > 0, "BASELINE: an in-term recorded settle did not take past the need on both arms");
+        require(recordedAtRecord > 1, "BASELINE: an in-term recorded settle did not take the debt at the record past the need");
     }
 
     function _repayWhole(uint256 id) internal {
@@ -451,10 +446,10 @@ contract AceStagedSettlementHandler is WarpClock {
         record.setAbove(true);
     }
 
-    // ---- the recorded take, which follows the trigger inside the term ----
+    // ---- the recorded take, the debt at the record at both doors ----
 
     /// @notice Real verbs only: a recorded loan opened over its line, part-repaid on two seeds in three, then settled in the term or from expiry.
-    /// @dev The recorded spread arm: an in-term take over the need on the cap's arm and the trigger's, and the step to the need at expiry.
+    /// @dev The recorded spread arm: the record prints three quarters of the price at the settle, so the take at it passes the need at every clock arm.
     /// @dev `doorSeed % 4`: 0 finalize now, 1 finalize in the term's last second, 2 finalize at the expiry second, 3 `forceClose` there.
     /// @dev It funds its own draw and heals the print first, so a lender's withdrawal or a crash left by the fuzzer cannot starve the open.
     /// @dev Past the tracked-loan cap its loan is left untracked, since it settles here; the suite's walks still read it off the hub.
@@ -502,11 +497,14 @@ contract AceStagedSettlementHandler is WarpClock {
         vm.stopPrank();
     }
 
-    /// @dev Settle `id` through the door and second `mode` names, then hold its take to the rule; a settle that broke a law is already latched.
+    /// @dev Settle `id` through the door and second `mode` names at a print of 3/4 the price, then hold its take to the rule.
+    /// @dev A settle that broke a law is already latched; the record's resting print is restored after, so later draws are not capped by it.
     function _settleRecorded(uint256 id, uint256 mode) internal {
         Loan memory l = read.loan(id);
         if (l.closedAt != 0 || l.market != recId) return;
         _warpAtLeastTo(mode == 0 ? 0 : (mode == 1 ? l.expiry - 1 : l.expiry));
+        uint256 rest = record.windowMin();
+        record.setMinPrice(ace.idToMarketParams(recId).price * 3 / 4);
         Take memory t = _takePre(id, l);
         if (mode == 3) {
             _forceClose(id);
@@ -515,43 +513,30 @@ contract AceStagedSettlementHandler is WarpClock {
             _finalize(id);
             _heal();
         }
+        record.setMinPrice(rest);
         if (settleCode != 0 || read.loan(id).closedAt == 0) return;
         _checkTake(t, id);
     }
 
     function _takePre(uint256 id, Loan memory l) internal view returns (Take memory t) {
-        Cfg memory c = _cfg(recId);
         t.units = l.collateralUnits;
         t.claim = read.claimOf(recId, id);
         t.need = _need(recId, t.claim);
-        t.line = Borrower.coverageLine(c, t.claim, c.p.price);
-        t.atTrigger = FullMath.mulDivRoundingUp(t.units, 1e18, c.p.minCoverageWad);
-        t.trig = read.triggerPrice(id);
+        t.sliver = Math.min(_sliver(l), t.units);
+        t.ps = record.windowMin();
         t.pot = read.invPotOf(recId, id);
-        t.expiry = l.expiry;
     }
 
-    /// @dev Code 8 or 9 on a take off the rule; else the arm it landed on is tallied.
-    /// @dev In the term or not is read off the hub's own `closedAt`, the second it settled, so no test clock can disagree with it.
+    /// @dev Code 8 on a take that is not the debt at the print, never under the need, capped at the lot less the sliver; else a spread is tallied.
     function _checkTake(Take memory t, uint256 id) internal {
-        t.inTerm = read.loan(id).closedAt < t.expiry;
         uint256 potIn = read.invPotOf(recId, id) - t.pot;
-        if (!t.inTerm) {
-            if (potIn != t.need) _latch(9, id, t.need, potIn);
-            else recordedAtTenor++;
+        uint256 atRecord = Math.max(t.need, FullMath.mulDivRoundingUp(t.claim, read.marketState(recId).unitScale, t.ps));
+        uint256 want = Math.min(atRecord, t.units - t.sliver);
+        if (potIn != want) {
+            _latch(8, id, want, potIn);
             return;
         }
-        Cfg memory c = _cfg(recId);
-        bool whole = potIn * t.trig >= t.claim * c.unitScale || potIn * c.p.price * 1e18 >= t.claim * c.unitScale * c.p.minCoverageWad;
-        bool bounded = potIn >= t.need && potIn <= t.line && (potIn <= t.atTrigger || potIn == t.need);
-        if (!whole || !bounded) {
-            _latch(8, id, t.atTrigger < t.line ? t.atTrigger : t.line, potIn);
-            return;
-        }
-        if (potIn <= t.need) return;
-        recordedSpreads++;
-        if (t.atTrigger > t.line) recordedCapArm++;
-        else recordedTriggerArm++;
+        if (potIn > t.need) recordedAtRecord++;
     }
 
     // ---- the two settlement doors, each checked against the settle it was ----

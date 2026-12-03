@@ -4,6 +4,7 @@ pragma solidity 0.8.36;
 /// @title IAceVaultDoor
 /// @notice An AceVault's door-mode surface: what its DOOR calls to take seized goods and return their cash, the write-off, and the live-loan verbs.
 /// @notice Entry stays shut while any key is open, as while a hub pot is unsold, so a door closes a key once it holds none of its goods.
+/// @notice A recoveries door instead closes the key at the collect, with no cash, and pays the sale's cash to the holders as the collect's block ended.
 /// @dev The vault never calls the door; it calls its terms only through `IVaultTerms`, and the hub only for its own loans.
 /// @dev A door reads key `c`'s record by `extsload` at `keccak256(abi.encode(c, ROOT + 9))` and the open count at `ROOT + 10`, ROOT `AceVaultFlows.ROOT`.
 /// @dev The record is one word: the value in bits 0-183, the write-off's due time in bits 184-247, the open flag at bit 248.
@@ -11,7 +12,7 @@ interface IAceVaultDoor {
     error NotDoor(); // a door-mode verb called by anyone but the vault's DOOR
     error DoorNotBound(); // the door has no code, names another vault, or sits beside in-kind mode
     error NotOurLoan(); // the loan's market does not name this vault as lender in its asset
-    error NothingReturned(); // a return of no cash that closes nothing
+    error NothingReturned(); // a return of no cash that asks no close
     error ProceedsShort(); // the cash pulled from the door arrived other than the amount named
     error NothingSeized(); // a write-off of a key that holds no value and is not open
     error NothingDue(); // no write-off on this key has waited out the timelock, or for a revoke none is pending
@@ -52,10 +53,11 @@ interface IAceVaultDoor {
     /// @return units The units each id handed over.
     function collectForfeited(uint256[] calldata loanIds) external returns (uint256[] memory units);
 
-    /// @notice Take `cash` of a sale's proceeds from the door against `collateral`, and close it from the entry gate if `closes`. THE DOOR ONLY.
-    /// @param collateral The ledger key: the collateral the goods were seized as.
-    /// @param cash The asset pulled from the door, on its exact allowance.
-    /// @param closes Whether the door holds none of the goods left.
+    /// @notice Take `cash` from the door against key `collateral`, and close the key from the entry gate if `closes`. THE DOOR ONLY.
+    /// @notice Any key takes cash, one never seized included; only `(collateral, 0, false)` refuses.
+    /// @param collateral The ledger key, normally the collateral the goods were seized as.
+    /// @param cash The asset pulled from the door, on its exact allowance; zero with `closes` only closes.
+    /// @param closes Whether to close the key: the door holds none of the goods left, or a recoveries door is collecting them.
     function returnProceeds(address collateral, uint256 cash, bool closes) external;
 
     /// @notice Queue a write-off of `collateral`'s residue, due after the cap timelock. CURATOR ONLY.
@@ -82,7 +84,7 @@ interface IAceVaultDoor {
     /// @param loanId The loan, whose title the caller holds and approved to this vault.
     /// @param collateral The collateral the successor pledges, the loan's own.
     /// @param principal The successor's principal.
-    /// @param tenor The successor's term, or zero for its market's shortest.
+    /// @param tenor The successor's term, or zero for the terms' default: its market's shortest, or a week under the stocks terms.
     /// @param minPayout The least net the holder accepts.
     /// @param minBufferWad The least admissibility buffer the holder accepts.
     /// @param deadline The latest second the successor may open, or zero for none.

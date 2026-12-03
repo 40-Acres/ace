@@ -10,22 +10,24 @@ import {AceVaultCaps} from "../libraries/AceVaultCaps.sol";
 import {AceVaultFlows, BorrowRequest, Terms} from "../libraries/AceVaultFlows.sol";
 import {AceVaultInKind} from "../libraries/AceVaultInKind.sol";
 import {AceVaultNav} from "../libraries/AceVaultNav.sol";
+import {AceVaultTrackerReads} from "../libraries/AceVaultTrackerReads.sol";
 
 /// @title AceVaultLens
-/// @notice Read-only views over any AceVault, the vault first in each: `borrow`'s preview, the entry gate, the in-kind tracker and its stored figures.
+/// @notice Read-only views over any AceVault, the vault first in each: `borrow`'s preview, the entry gate, the share tracker and its stored figures.
 /// @notice It holds no state and no authority, so a new lens can replace this one at any time.
 /// @dev `previewTerms` and `roomOf` run `borrow`'s own library helpers on the vault's figures, so neither can drift from `borrow`.
 /// @dev The tracker views and stored figures read the `ace.inkind` and `ace.curatorvault` words by `extsload`, at offsets that must match their layouts.
+/// @dev The tracker's offsets and the unsold leg are `AceVaultTrackerReads`', which a recoveries door and its router read by too.
 contract AceVaultLens {
-    bytes32 private constant TRACKER = AceVaultInKind.ROOT; // the in-kind tracker's namespace
+    bytes32 private constant TRACKER = AceVaultTrackerReads.ROOT; // the share tracker's namespace, in kind or recoveries
     bytes32 private constant STORE = AceVaultFlows.ROOT; // the vault's own namespace
-    uint256 private constant TOKENS = 4; // every token a payout carried
-    uint256 private constant TRACKED_SUPPLY = 5;
-    uint256 private constant CLOCK = 6; // uint48 batchCount, uint48 foldBlock
-    uint256 private constant BATCHES = 7; // batch => (block | supply << 48)
-    uint256 private constant HOLDERS = 8; // holder => its tracked balance's checkpoints, their count at the base slot
-    uint256 private constant CURSOR = 9; // holder => token => next payout, then at bit 128 the checkpoint index its walk reads
-    uint256 private constant PAYOUTS = 10; // token => [(batch | units << 48)]
+    uint256 private constant TOKENS = AceVaultTrackerReads.TOKENS;
+    uint256 private constant TRACKED_SUPPLY = AceVaultTrackerReads.TRACKED_SUPPLY;
+    uint256 private constant CLOCK = AceVaultTrackerReads.CLOCK;
+    uint256 private constant BATCHES = AceVaultTrackerReads.BATCHES;
+    uint256 private constant HOLDERS = AceVaultTrackerReads.HOLDERS;
+    uint256 private constant CURSOR = AceVaultTrackerReads.CURSOR;
+    uint256 private constant PAYOUTS = AceVaultTrackerReads.PAYOUTS;
     uint256 private constant CHUNK = 64; // payout words `claimable` reads in one `extsload`, their batch words in a second
     uint256 private constant WINDOW = 4; // checkpoint words one `extsload` reads from the index a walk needs
 
@@ -168,9 +170,7 @@ contract AceVaultLens {
         (slots[0], slots[1], slots[2]) = (holderSlot, _at(TRACKER, CLOCK), _at(TRACKER, TRACKED_SUPPLY));
         bytes32[] memory words = vault.extsload(slots);
         (standing.trace, standing.count) = (keccak256(abi.encode(holderSlot)), uint256(words[0]));
-        uint256 foldBlock = uint48(uint256(words[1]) >> 48);
-        uint256 supply = uint256(words[2]);
-        if (foldBlock != 0 && foldBlock < block.number && supply != 0) standing.supplyNow = supply;
+        standing.supplyNow = AceVaultTrackerReads.waiting(uint256(words[1]), uint256(words[2]));
     }
 
     /// @dev The holder's tracked balance at `atBlock`, `walk.checkpoint` moved there in the claim's own probe order, so the walk costs what the claim's does.
@@ -235,13 +235,12 @@ contract AceVaultLens {
     uint256 private constant NAV_MARK = 1; // gross NAV at the last sync
     uint256 private constant VEST = 2; // basis | maturity << 128 | draining << 192 | troughHold << 200
     uint256 private constant REQUESTED = 3; // escrowed shares of every standing request
-    uint256 private constant EXEMPT_SETTLED = 5;
     uint256 private constant REQUESTS = 4; // holder => (shares, expiresAt)
     uint256 private constant CAPS = 6; // key => cap | listed << 192
     uint256 private constant PENDING_CAPS = 7; // key => (cap | listed << 192, validAt)
     uint256 private constant NAV_HIGH = 8;
     uint256 private constant SEIZED = 9; // collateral => value | writeOffAt << 184 | open << 248
-    uint256 private constant OPEN_SEIZED = 10;
+    uint256 private constant OPEN_SEIZED = AceVaultTrackerReads.OPEN_SEIZED; // kept with the exemption's 5 for the unsold leg
 
     /// @notice Escrowed shares of every standing request on `vault`.
     function requestedShares(AceVault vault) external view returns (uint256) {
@@ -315,7 +314,7 @@ contract AceVaultLens {
         return uint48(_word(vault, _at(STORE, VEST)) >> 200);
     }
 
-    /// @notice Why entry on `vault` is shut, zero when open: the vault's own gate in its order, then `Draining` and in kind `OverSupply`, the lens's names.
+    /// @notice Why entry on `vault` is shut, zero when open: the vault's own gate in its order, then `Draining` and, tracked, `OverSupply`, the lens's names.
     /// @notice `until` is the second a gain's vest or a hold lifts by, as the next sync leaves it, zero where unknowable; a product's own cap is not read.
     function entryGate(AceVault vault) external view returns (bytes4 reason, uint256 until) {
         uint256 gross = vault.grossNav();
@@ -333,7 +332,14 @@ contract AceVaultLens {
             return (AceVault.RecoveryVesting.selector, holdUntil == type(uint48).max ? _nextMaturity(vault, gross, vestWord) : holdUntil);
         }
         if (vault.draining()) return (AceVault.Draining.selector, 0);
-        if (vault.IN_KIND() && _supplyFull(vault, nav)) return (AceVault.OverSupply.selector, 0);
+        if (_tracked(vault) && _supplyFull(vault, nav)) return (AceVault.OverSupply.selector, 0);
+    }
+
+    /// @notice Whether an exit from `vault` now pays a standing loss and takes no share of its recovery: a pot unsold, or a batch opened this block.
+    /// @notice From the hub's settle to the door's collect, and in the collect's own block, an exit pays the loss and takes no recovery.
+    /// @notice It is the entry gate's unsold leg.
+    function exitForfeitsPocket(AceVault vault) external view returns (bool) {
+        return _unsold(vault);
     }
 
     /// @dev The vest maturity the next sync leaves at `gross` and `vestWord`: a pending rise blended in as the vault's stamp blends it, else the stored one.
@@ -343,19 +349,17 @@ contract AceVaultLens {
         return gross > mark ? AceVaultNav.blended(vault.unvested(), gross - mark, maturity, vault.VEST_WINDOW()) : maturity;
     }
 
-    /// @dev The vault's unsold-pot gate by its stored words: a batch open this block over tracked shares, or a pot or open key no exemption covers.
+    /// @dev The vault's unsold-pot gate by its stored words: a tracked batch open this block over tracked shares, or a pot or open key no exemption covers.
     function _unsold(AceVault vault) private view returns (bool) {
-        if (vault.IN_KIND()) {
-            bytes32[] memory slots = _two(_at(TRACKER, CLOCK), _at(TRACKER, TRACKED_SUPPLY));
-            bytes32[] memory words = vault.extsload(slots);
-            if (uint48(uint256(words[0]) >> 48) == block.number && uint256(words[1]) != 0) return true;
-        }
-        (uint256 unsoldPots, uint256 settledPots) = IAceLenderOps(vault.ACE()).lenderUnresolved(address(vault), vault.asset());
-        bytes32[] memory doorWords = vault.extsload(_two(_at(STORE, OPEN_SEIZED), _at(STORE, EXEMPT_SETTLED)));
-        return AceVaultNav.unsold(unsoldPots, uint256(doorWords[0]), settledPots, uint256(doorWords[1]));
+        return AceVaultTrackerReads.unsoldOf(address(vault), vault.ACE(), vault.asset());
     }
 
-    /// @dev Whether in-kind entry has no share left to mint under the supply bound at `nav`, as `maxDeposit` prices it.
+    /// @dev Whether `vault` tracks its shares: in kind, or in recoveries mode by its stored word.
+    function _tracked(AceVault vault) private view returns (bool) {
+        return vault.IN_KIND() || AceVaultTrackerReads.recoveriesOf(address(vault));
+    }
+
+    /// @dev Whether tracked entry has no share left to mint under the supply bound at `nav`, as `maxDeposit` prices it.
     function _supplyFull(AceVault vault, uint256 nav) private view returns (bool) {
         uint256 quoteSupply = vault.totalSupply() + vault.pendingFeeShares() + AceVaultFlows.VIRTUAL_SHARES;
         (bool fits, uint256 scaled) = Math.tryMul(AceVaultInKind.headroom(quoteSupply), nav + 1);

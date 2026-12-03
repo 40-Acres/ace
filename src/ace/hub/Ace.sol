@@ -75,12 +75,12 @@ error ShareOverCeiling(); // the asked origination share is over `MAX_PROTOCOL_S
 /// @dev The borrower rule refuses NEW credit alone, an extension and a top-up included; it never blocks an exit, an add or a settlement.
 /// @dev `collect` checks neither, and pays the caller's own pool unconditionally.
 /// @dev A RECORD that cannot answer refuses seven verbs by name with `RecordUnreadable`.
-/// @dev Draw, deposit, collateral withdrawal, deleverage, finalize, the inventory ask, and band-on `forceClose` inside its grace: those seven exactly.
+/// @dev Draw, deposit, collateral withdrawal, deleverage, finalize, the inventory ask, and `forceClose` inside its grace: those seven exactly.
 /// @dev The extension and top-up predicates read it through the TRY twin instead, so `extend` and `drawMore` refuse by their selectors.
 /// @dev `addCollateral` reads no record, so no record can block a cure.
 /// @dev So a record CAN close a borrower's exit; the lender's exit reads no record and stays open.
-/// @dev It can NEVER stop settlement at tenor for long: band off, `forceClose` CALLS no record.
-/// @dev Band on, settlement prices the take at the record under the policy budget, and a dark one holds both doors `SETTLE_DARK_GRACE` past expiry.
+/// @dev It can NEVER stop settlement at tenor for long: a dark one holds both settle doors `SETTLE_DARK_GRACE` past expiry, then the need is taken.
+/// @dev Settlement prices a recorded take at the record under the policy budget; a recordless market's `forceClose` CALLS no record.
 /// @dev Whether a record is WIRED is still read at every settle, and it sets how much of the lot the lenders take.
 /// @dev A QUOTE that reverts on transfer refuses `open` and a borrower's cash-out refinance, which pay their caller in the call.
 /// @dev It refuses `withdraw`, `collect`, `claimOwed`, its own quote's revenue sweep and the lender push at a terminal close.
@@ -110,7 +110,7 @@ contract Ace is ReentrancyGuardTransient {
     address public immutable POSITION_TITLE; // the one ERC-721 over every position, hub-scoped; tokenId == loanId
     uint256 public immutable PUSH_GAS; // the gas each swallowed push hands its callee, fixed per deploy inside the rail
     uint256 public immutable PUSH_FLOOR; // the gas a lender push demands at its read: the budget past EIP-150's 1/64, plus its tail
-    uint256 public immutable POLICY_GAS; // the gas a capped ask (a roll policy, a band-on settlement's price) hands its callee, fixed per deploy
+    uint256 public immutable POLICY_GAS; // the gas a capped ask (a roll policy, a crank's or a settlement's price read) hands its callee, fixed per deploy
 
     bytes32 private immutable CACHED_SEPARATOR; // the domain built at construction, valid for as long as the chain id holds
     uint256 private immutable CACHED_CHAIN_ID; // the chain constructed on; a change re-derives rather than replays
@@ -129,7 +129,7 @@ contract Ace is ReentrancyGuardTransient {
     /// @param treasury Where swept revenue lands, and the one setter of the origination share; zero ships an inert sweep and a share fixed at the ceiling.
     /// @param positionManager The one positionManager, deployed FIRST at this hub's predicted address.
     /// @param pushGas The fixed gas each swallowed push hands its callee, chosen per chain from that chain's measured transfer cost.
-    /// @param policyGas The fixed gas each capped ask hands its callee, a roll policy or a band-on record's price, chosen per chain from the heaviest measured.
+    /// @param policyGas The fixed gas each capped ask hands its callee, a roll policy or a crank's or settlement's price, chosen per chain from the heaviest.
     /// @dev THE BINDING RAIL, and it is why the deploy order is positionManager-then-hub.
     /// @dev At this point the positionManager already has code, so the hub verifies the binding itself.
     /// @dev A wrong prediction fails closed HERE, with no operator trust and no genesis rail.
@@ -739,7 +739,7 @@ contract Ace is ReentrancyGuardTransient {
     /// @notice The keeper's in-kind sliver is CREDITED, never paid inline: `claimOwed` collects it.
     /// @notice The LENDER's pooled quote credit is pushed here instead, swallowed; only the quote side moves.
     /// @notice That push is STRICT: a limit short of its fixed budget plus the tail reverts `PushGasShort`.
-    /// @notice Band on, the take is the debt at the record's price, read under the policy budget (`RecordGasShort`); a dark one refuses.
+    /// @notice The take is the debt at the record's price, read under the policy budget (`RecordGasShort`); a dark one refuses.
     function finalize(uint256 id) external nonReentrant {
         bytes32 mid = _book().loans[id].market;
         Cfg memory c = _cache(mid);
@@ -750,12 +750,12 @@ contract Ace is ReentrancyGuardTransient {
     /// @notice Settle an expired loan by claim conversion; equity above what the market takes is CREDITED to the borrower.
     /// @notice A RECORDLESS market takes the whole coverage line rather than the claims' need, so its borrower may keep nothing.
     /// @notice THE one settle verb at tenor, permissionless from the expiry second; it extends nothing and asks no policy.
-    /// @notice Band on, it takes the debt at the record's price, read under the policy budget: a limit that cannot hand it over reverts `RecordGasShort`.
-    /// @notice Band on, a dark price refuses until `SETTLE_DARK_GRACE` past expiry, then the need is taken: zero is `NoRecordPrice`, none `RecordUnreadable`.
+    /// @notice A recorded market takes the debt at the record's price, read under the policy budget: a limit that cannot hand it over reverts `RecordGasShort`.
+    /// @notice The caller picks the print: no persistence gate stands between a caller from expiry and the record's answer at that instant.
+    /// @notice A dark price refuses until `SETTLE_DARK_GRACE` past expiry, then the need is taken: zero is `NoRecordPrice`, none `RecordUnreadable`.
     /// @notice The keeper's in-kind sliver is CREDITED, priced at the loan's funding floor; `claimOwed` collects it.
     /// @notice It pays the market's lender their pooled quote credit, swallowed, so no quote or lender can fail this door.
     /// @notice That push is STRICT: a limit short of its fixed budget plus the tail reverts `PushGasShort`.
-    /// @dev Band off, whether a record is WIRED is read as a param compare: a recordless market forfeits the coverage line to its lender.
     /// @dev Settleability at tenor survives by CONSTRUCTION on the units side, never by the swallowed push's grace: never give it a units-side call.
     /// @dev The push runs LAST, after every state write: a view reached from a hook sees settled state.
     function forceClose(uint256 id) external nonReentrant {

@@ -5,7 +5,7 @@
 // loan acts only for its holder, that nothing rests and every title goes home, and that the door's seized ledger is conserved.
 //
 // THE SCENE, each piece a stand-in whose behaviour admits at least the real one's on what a rule reads:
-//   - the MUNGED vault (scripts/certora-munge-vault.sh): its fourteen forwarded verbs as typed internal calls;
+//   - the MUNGED vault (scripts/certora-munge-vault.sh): its fifteen forwarded verbs as typed internal calls;
 //   - DummyERC20 as the asset, a plain token;
 //   - BoundaryHub as the hub: reads answered from storage, writes recorded, and the asset moved as the hub moves it. A deposit
 //     pulls into resting, an open lends from resting and pays the borrower less the hub's fee, a withdraw or a collect pays
@@ -189,7 +189,7 @@ function scene(env e) {
     require PERF_FEE_BPS() <= 5000;
     require VEST_WINDOW() >= 3600 && VEST_WINDOW() <= 604800;
     require CAP_TIMELOCK() >= 86400 && CAP_TIMELOCK() <= 1209600;
-    require MIN_TENOR() >= 86400 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
+    require MIN_TENOR() >= 60 && MIN_TENOR() <= MAX_TENOR() && MAX_TENOR() <= 31536000;
     require e.block.timestamp > 0 && e.block.timestamp < 2^63;
     require hub.lenderOwed(currentContract, token) <= hub.lenderAssets(currentContract, token);
     require TERMS() != currentContract && TERMS() != hub && TERMS() != title && TERMS() != token;
@@ -214,7 +214,7 @@ definition holdsTheDrawdown(method f) returns bool =
     || f.selector == sig:lapseExit(address).selector || f.selector == sig:collectFee().selector
     || f.selector == sig:setDrain(bool).selector;
 
-// The thirteen verbs the vault forwards into a linked library, whose programs exhaust the heap in this scene; VaultBoundaryLite
+// The fourteen verbs the vault forwards into a linked library, whose programs exhaust the heap in this scene; VaultBoundaryLite
 // states the rules they reach in its lighter one.
 definition forwarded(method f) returns bool =
     f.selector == sig:submitCap(address, uint192).selector || f.selector == sig:submitDelist(address).selector
@@ -222,6 +222,7 @@ definition forwarded(method f) returns bool =
     || f.selector == sig:collectForfeited(uint256[]).selector || f.selector == sig:claim(address[], address).selector
     || f.selector == sig:returnProceeds(address, uint256, bool).selector || f.selector == sig:submitWriteOff(address).selector
     || f.selector == sig:acceptWriteOff(address).selector || f.selector == sig:revokeWriteOff(address).selector
+    || f.selector == sig:exemptDeadPots(uint256).selector
     || f.selector == sig:extendFor(uint256, uint256, uint256, bytes, bytes).selector
     || f.selector == sig:refinanceFor(uint256, address, uint256, uint64, uint256, uint256, uint64, uint256, address, bytes).selector
     || f.selector == sig:drawMoreFor(uint256, uint256, uint256, uint256, uint64, bytes).selector;

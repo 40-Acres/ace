@@ -9,9 +9,7 @@ import {AceVaultTail} from "./AceVaultTail.sol";
 
 /// @notice What a vault's product is and how it lends, fixed at deploy: EVERY FIELD IS WRITE-ONCE.
 struct ProductConfig {
-    address terms; // the product's terms contract, asked for every market, draw, extension, room and entry cap
-    address door; // the contract seized goods are handed to, which returns their cash; zero names none, and one set must name the vault, never in kind
-    bool inKind; // seized goods are paid out in kind to the shares that carried the loss, never sold
+    address terms; // the product's terms contract, asked for every market, draw, extension, room and entry cap, and once for the vault's mode
     bool drainable; // whether the drain can ever be switched on
     uint64 capTimelock; // how long a cap raise waits, one to fourteen days
     uint64 minTenor; // the shortest term any loan of this vault runs, and the floor on every market's
@@ -35,7 +33,7 @@ struct CapListing {
 /// @dev DELEGATECALL-linked: each runs in the vault's context, so `address(this)` is the vault and `msg.sender` its caller.
 /// @dev The four cap verbs are the vault's own, its calldata forwarded unchanged; each reads the vault's figures from the suffix the vault appends.
 library AceVaultCaps {
-    uint64 internal constant MIN_TENOR_RAIL = 1 days; // the shortest rail floor a vault, or the terms it names, may take
+    uint64 internal constant MIN_TENOR_RAIL = 1 minutes; // the shortest rail floor a vault, or the terms it names, may take
     uint64 internal constant MAX_TENOR_RAIL = 365 days; // the longest rail ceiling, an LP's worst wait for a fully lent vault to drain
 
     error NotCurator();

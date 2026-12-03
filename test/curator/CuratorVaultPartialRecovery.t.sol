@@ -15,9 +15,9 @@ import {AceFixtures} from "../utils/AceFixtures.sol";
 /// @notice The vault's half of it -- the NAV legs, the write-off, the fee path, and a later top-up.
 /// @notice `CuratorVaultFee`'s recovery row is the FULL-cover twin; the contrast row here is the control.
 /// @dev WHY A PRICE CRASH CANNOT STAGE THIS, which is why the rig was owed rather than written.
-/// @dev Settlement sizes the take off the market's OWN write-once price and the loan's own trigger, never off a market print.
-/// @dev So a crashed market price changes not one number on this path, and an intact escrow still covers in full.
-/// @dev Inside the term that pot is the claim at the trigger, more than the claim; from expiry it is the claim's need, which the control row settles at.
+/// @dev Settlement never takes under the claim's need while the lot holds it: a record under the price only grows the take, toward the lot.
+/// @dev So a crashed market price cannot short the pot on this path, and an intact escrow still covers in full.
+/// @dev This rig's record sits at the market's price, so either door takes the claim's need, which the control row settles at.
 /// @dev The pot is short only when the ESCROW holds fewer units than the claims need, in units.
 /// @dev NO IN-PROTOCOL ROUTE REACHES THAT: `AceCoverageGuarantee.t.sol` proves an admitted loan is covered.
 /// @dev The margin is `1 - 1/k` at every point, and `MAX_SETTLE_BOUNTY_BPS` is derived to sit inside it.
@@ -108,7 +108,7 @@ contract CuratorVaultPartialRecoveryTest is CuratorVaultBase {
     // ============ the pot, which is where a partial recovery becomes possible at all ============
 
     /// @notice THE SUBJECT: after a short settlement the pot is worth strictly less than the class was owed.
-    /// @notice With an intact escrow it is worth at least the claim, exactly the claim from expiry, which is why every ordinary recovery is full.
+    /// @notice With an intact escrow it is worth at least the claim, exactly the claim with the record at the price: every ordinary recovery is full.
     function test_PartialRecovery_ThePotCannotCoverWhatTheClassIsOwed() public {
         (, uint256 loanId) = _rig(2000);
         _finalizeShort(loanId);
@@ -124,7 +124,7 @@ contract CuratorVaultPartialRecoveryTest is CuratorVaultBase {
     /// @notice Same vault, same loan, same buyer -- only the escrow differs, and the pot covers the claim exactly.
     function test_FullRecovery_ThePotCoversTheWholeClaim() public {
         (AceVault v, uint256 loanId) = _rig(2000);
-        _warpAtLeastTo(read.loan(loanId).expiry); // from expiry the take is the claim's need, so the pot prices back to the claim
+        _warpAtLeastTo(read.loan(loanId).expiry); // the record sits at the price, so the take is the claim's need and the pot prices back to the claim
         _finalize(loanId);
 
         uint256 invPot = lens.invPotOf(mid, loanId);

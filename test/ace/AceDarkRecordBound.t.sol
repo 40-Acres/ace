@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.36;
 
-import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {WarpClock} from "../utils/WarpClock.sol";
 import {Ace} from "../../src/ace/hub/Ace.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {AceLens} from "../../src/ace/lens/AceLens.sol";
 import {NotSettleable} from "../../src/ace/hub/Settlement.sol";
 import {NoRecordPrice} from "../../src/ace/hub/Borrower.sol";
@@ -16,20 +15,15 @@ import {AceFixtures} from "../utils/AceFixtures.sol";
 import {AceReader} from "../utils/AceReader.sol";
 
 /// @title AceDarkRecordBound
-/// @notice THE PROPERTY: the settlement bound turns on whether a record was ever WIRED, never on whether it answers today.
-/// @notice A wired record that has gone dark settles exactly as a live one at the same second: at tenor its borrower keeps everything above need.
-/// @notice At tenor only the recordless class takes the whole coverage line, and the two differ by exactly that wedge.
-/// @dev THE SUBJECT IS THE CLASS TEST, which is why this is not a row in `AceRecordlessForfeit`: that suite's
+/// @notice THE PROPERTY: a wired record that has gone dark holds both settle doors for `SETTLE_DARK_GRACE` past expiry, then settles at the need.
+/// @notice Past the grace its borrower keeps everything above need; only the recordless class takes the whole coverage line, by exactly that wedge.
+/// @dev THE SUBJECT IS THE DARK FALLBACK, which is why this is not a row in `AceRecordlessForfeit`: that suite's
 /// @dev subject is what the recordless class does, and its record-backed control holds a LIVE record throughout.
 /// @dev The gap between them is the market this suite drives -- wired at genesis, dark by the time it settles.
-/// @dev WHY THE CLASS AND NOT THE LIVENESS: darkness is transient, arrives on its own in a thin market, and the
-/// @dev moment of exercise belongs to whoever calls the permissionless `forceClose`; a value transfer may not turn on it.
-/// @dev The lender's compensation for having no seizure is priced when they rest, off a class genesis fixed.
-/// @dev DARKNESS IS NOT ONE STATE, AND THE TWO SHIPPED CLASSES DIVERGE ON IT -- which is why the mock's
-/// @dev below-answers are settable apart from `minPrice` rather than derived from it.
+/// @dev A live record prices the take at its answer; the class alone decides only where a dark one falls back to, the need and never the line.
+/// @dev DARKNESS IS NOT ONE STATE -- which is why the mock's below-answers are settable apart from `minPrice` rather than derived from it.
 /// @dev ORACLE class: one fed price drives both, so a stale round takes the draw and the seizure doors together.
-/// @dev VENUE class: silence persists below-ness off the last print while the price channel refuses, BY RULING,
-/// @dev so that settlement cannot be stalled by a quiet venue -- title still moves there while no draw can.
+/// @dev VENUE class: silence persists below-ness off the last print while the price channel refuses, yet title still waits for a price.
 /// @dev `_darken` models the ORACLE shape and `_darkenPriceOnly` the VENUE shape, and both are pinned below.
 contract AceDarkRecordBoundTest is WarpClock {
     MockERC20 internal usdc; // quote, 6 decimals
@@ -64,8 +58,8 @@ contract AceDarkRecordBoundTest is WarpClock {
 
     /* ================================ the ruled behaviour ================================ */
 
-    /// @notice A WIRED RECORD THAT WENT DARK SETTLES AT TENOR AS A LIVE ONE: the borrower is credited everything above need, net of the sliver.
-    /// @dev The issue's own repro: live at open, `setMinPrice(0)` thereafter, settled by `forceClose` at expiry.
+    /// @notice A WIRED RECORD THAT WENT DARK SETTLES PAST THE GRACE AT THE NEED: the borrower is credited everything above need, net of the sliver.
+    /// @dev The issue's own repro: live at open, `setMinPrice(0)` thereafter, settled by `forceClose` once the grace past expiry has run.
     /// @dev RED under a liveness test, which would take the coverage line here and credit the wedge to the pot.
     /// @dev The sliver is taken before the bound is priced, so the borrower's credit is the lot less sliver less need.
     function test_DarkRecord_ForceClose_ReturnsTheResidual() public {
@@ -110,7 +104,7 @@ contract AceDarkRecordBoundTest is WarpClock {
 
     /* ======================= settlement survives a record that is worse ======================= */
 
-    /// @notice A record that REVERTS settles anyway: `forceClose` consults nothing, so it cannot be bricked.
+    /// @notice A record that REVERTS settles anyway once the grace has run: its read holds the door, never bricks it.
     /// @dev THE ROW THAT GOES RED IF ANYONE IMPLEMENTS THE LIVENESS TEST WITH A REVERTING READ.
     /// @dev A sick record is a different state from a dark one: that answers zero, this refuses to answer.
     function test_SickRecord_SettlesAnyway() public {
@@ -139,7 +133,7 @@ contract AceDarkRecordBoundTest is WarpClock {
 
     /* ============================== the ruling's own premise ============================== */
 
-    /// @notice DARKNESS CLOSES DOORS: no new draw, no seizure, and no extension, so the loan settles at tenor.
+    /// @notice DARKNESS CLOSES DOORS: no new draw, no seizure, and no extension, so the loan settles at tenor, once the grace has run.
     /// @notice The ruling rests on this, so it is pinned rather than argued: a change that reopens a door reopens the ruling.
     /// @dev Three doors in one row on purpose -- they are one fact, and a reader checking the ruling wants them together.
     function test_DarkRecord_ClosesTheOtherDoors() public {
@@ -163,23 +157,22 @@ contract AceDarkRecordBoundTest is WarpClock {
         (bool ok, bytes4 why,) = w.ace.tryExtend(loanId, 0, "", borrower);
         assertFalse(ok, "a dark record refuses the borrower's extension");
         assertEq(why, NoRecordPrice.selector, "by name, before the lender's policy is asked");
-        _warpTo(w.read.loan(loanId).expiry);
+        _warpTo(uint256(w.read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         vm.prank(keeper);
         w.ace.forceClose(loanId);
         assertTrue(w.read.loan(loanId).closedAt != 0, "so forceClose ends the loan");
         assertGt(w.read.unitsOwedOf(loanId, borrower), 0, "and it SETTLES, crediting the borrower its residual");
     }
 
-    /// @notice THE VENUE SHAPE: the price channel goes dark while below-ness survives the silence, and title still moves.
-    /// @notice So a dark record does NOT deprive every lender of seizure -- and where it does not, nothing is owed in its place.
-    /// @dev This is the class the finding's premise misses, and it is why the conceded loss is an ORACLE-class loss.
-    /// @dev The bound is asserted too: a dark-but-below-answering record settles exactly as a live record finalized at the same second.
-    function test_VenueShape_PriceDarkButBelowNessSurvives_TitleStillMoves() public {
+    /// @notice THE VENUE SHAPE: the price channel goes dark while below-ness survives the silence, and the seizure WAITS for a price.
+    /// @notice Below-ness alone moves no title: the take is priced at the record, so the dark one refuses `NoRecordPrice` while a live twin seizes.
+    /// @dev Past the grace after expiry the dark record settles at the need, as every dark record does.
+    function test_VenueShape_PriceDarkButBelowNessSurvives_TheSeizureWaits() public {
         Rig memory w = _wired();
         Rig memory v = _wired();
         uint256 loanId = _open(w);
         uint256 liveLoan = _open(v);
-        (uint256 units, uint256 need, uint256 line) = _unitsNeedLine(w, loanId);
+        (uint256 units, uint256 need,) = _unitsNeedLine(w, loanId);
         (uint256 u2, uint256 n2,) = _unitsNeedLine(v, liveLoan);
         assertEq(u2, units, "fixture: the live twin must be the same loan");
         assertEq(n2, need, "fixture: the live twin's need must match");
@@ -189,18 +182,16 @@ contract AceDarkRecordBoundTest is WarpClock {
         v.rec.setSettleBelow(true);
 
         vm.prank(keeper);
-        w.ace.finalize(loanId); // reverts NotSettleable if silence ever stops persisting below-ness
+        vm.expectRevert(NoRecordPrice.selector);
+        w.ace.finalize(loanId);
         vm.prank(keeper);
         v.ace.finalize(liveLoan);
+        assertEq(w.read.loan(loanId).closedAt, 0, "the dark record's seizure waits");
+        assertTrue(v.read.loan(liveLoan).closedAt != 0, "while the live twin's lands at the same second");
 
-        uint256 sliver = _sliver(w, loanId);
-        uint256 atTrigger = FullMath.mulDivRoundingUp(units, 1e18, w.ace.idToMarketParams(w.id).minCoverageWad);
-        uint256 take = Math.min(Math.max(need, Math.min(atTrigger, line)), units - sliver);
-        assertGt(take, need, "fixture: inside the term the capped claim at the trigger exceeds the need, so the row tells the rules apart");
-        assertEq(w.read.invPotOf(w.id, loanId), take, "inside the term the take is the claim at the trigger capped at the line, dark or not");
-        assertEq(w.read.unitsOwedOf(loanId, borrower), units - sliver - take, "and the borrower keeps the rest, less the sliver");
-        assertEq(w.read.invPotOf(w.id, loanId), v.read.invPotOf(v.id, liveLoan), "the dark record settles exactly as a live one at the same second");
-        assertEq(w.read.unitsOwedOf(loanId, borrower), v.read.unitsOwedOf(liveLoan, borrower), "and credits the borrower the same");
+        _settle(w, loanId);
+        assertEq(w.read.invPotOf(w.id, loanId), need, "past the grace the dark record settles at the need");
+        assertEq(w.read.unitsOwedOf(loanId, borrower), units - _sliver(w, loanId) - need, "and the borrower keeps the rest, less the sliver");
     }
 
     /// @notice EVERY RETIRED UNIT IS ACCOUNTED FOR under the dark class too: borrower plus keeper plus pot is the lot.
@@ -284,9 +275,9 @@ contract AceDarkRecordBoundTest is WarpClock {
         assertGt(line, need, "fixture: coverage must exceed need, or every row here proves nothing");
     }
 
-    /// @dev `forceClose` at expiry by the keeper, whose sliver comes off the lot before the bound.
+    /// @dev `forceClose` by the keeper once the grace past expiry has run, so a dark record settles; the sliver comes off the lot before the bound.
     function _settle(Rig memory r, uint256 loanId) internal {
-        _warpAtLeastTo(r.read.loan(loanId).expiry);
+        _warpAtLeastTo(uint256(r.read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         vm.prank(keeper);
         r.ace.forceClose(loanId);
     }

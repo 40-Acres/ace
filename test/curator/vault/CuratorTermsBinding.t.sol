@@ -26,7 +26,17 @@ contract CuratorTermsBindingTest is AceVaultBaseRig {
     /// @dev Terms for a vault at `v` on hub `hub` and the rail `[minT, maxT]`, the asset always the rig's.
     function _termsCfg(address v, address hub, uint64 minT, uint64 maxT) internal view returns (CuratorTermsConfig memory) {
         return CuratorTermsConfig({
-            vault: v, ace: hub, asset: address(usdc), minPrincipal: MIN_P, coverageWad: COVERAGE, timelock: ROW_LOCK, minTenor: minT, maxTenor: maxT
+            vault: v,
+            ace: hub,
+            asset: address(usdc),
+            settings: address(0),
+            minPrincipal: MIN_P,
+            coverageWad: COVERAGE,
+            timelock: ROW_LOCK,
+            minTenor: minT,
+            maxTenor: maxT,
+            door: false,
+            inKind: false
         });
     }
 
@@ -69,16 +79,16 @@ contract CuratorTermsBindingTest is AceVaultBaseRig {
         assertTrue(ace.isLiveLoan(loanId), "the honest pair did not lend");
     }
 
-    /// @notice THE TERMS' RAIL IS THE VAULT'S RAIL'S RANGE: a day to a year, its ends uncrossed, refused at construction otherwise.
-    function test_ARailOutsideADayToAYearRefusesConstruction() public {
+    /// @notice THE TERMS' RAIL IS THE VAULT'S RAIL'S RANGE: a minute to a year, its ends uncrossed, refused at construction otherwise.
+    function test_ARailOutsideAMinuteToAYearRefusesConstruction() public {
         Listing[] memory none = new Listing[](0);
         vm.expectRevert(AceVault.TenorRailOutOfBounds.selector);
-        new CuratorTerms(_termsCfg(address(0xBEEF), address(ace), 1 days - 1, 30 days), none);
+        new CuratorTerms(_termsCfg(address(0xBEEF), address(ace), 1 minutes - 1, 30 days), none);
         vm.expectRevert(AceVault.TenorRailOutOfBounds.selector);
         new CuratorTerms(_termsCfg(address(0xBEEF), address(ace), 1 days, 365 days + 1), none);
         vm.expectRevert(AceVault.TenorRailOutOfBounds.selector);
         new CuratorTerms(_termsCfg(address(0xBEEF), address(ace), 30 days, 30 days - 1), none);
-        CuratorTerms ok = new CuratorTerms(_termsCfg(address(0xBEEF), address(ace), 1 days, 365 days), none);
+        CuratorTerms ok = new CuratorTerms(_termsCfg(address(0xBEEF), address(ace), 1 minutes, 365 days), none);
         assertEq(ok.MAX_TENOR(), 365 days, "CONTROL: the widest rail is admitted");
     }
 }

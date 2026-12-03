@@ -34,7 +34,7 @@ contract AceVaultDoorTest is AceVaultRig {
         assertEq(mp.deleverageBandBps, 0, "the deleverage band is off");
         assertEq(mp.fillFeeBps, 0, "no fill fee");
         assertTrue(mp.inventoryAsk, "the hub sells this vault's settled pots");
-        assertEq(mp.minPrincipal, MIN_PRINCIPAL, "minPrincipal is the vault's immutable");
+        assertEq(mp.minPrincipal, MIN_PRINCIPAL, "minPrincipal is the terms' live figure");
         assertEq(mp.minCoverageWad, COVERAGE, "coverage is the vault's immutable");
         assertEq(mp.lenderAprBps, RATE_BPS, "the rate is the row's");
         assertEq(mp.minTenor, MIN_TENOR, "the floor term is the row's");

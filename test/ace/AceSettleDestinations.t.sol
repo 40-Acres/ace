@@ -122,9 +122,8 @@ contract AceSettleDestinationsTest is WarpClock {
         uint256 loanId = _openStd();
         uint256 claim = read.claimOf(id, loanId);
         uint256 units = COLL - _sliver(loanId);
-        uint256 k = ace.idToMarketParams(id).minCoverageWad;
-        uint256 line = FullMath.mulDivRoundingUp(k * claim, UNIT_SCALE, T4 * 1e18) + 1; // the coverage line, requiredAt plus one atom
-        uint256 take = Math.max(_need(claim, T4), Math.min(FullMath.mulDivRoundingUp(COLL, 1e18, k), line)); // the in-term take
+        uint256 ps = record.minPrice(address(usdc), address(coll));
+        uint256 take = Math.max(_need(claim, T4), FullMath.mulDivRoundingUp(claim, UNIT_SCALE, ps)); // the take: the debt at the record, never under the need
 
         assertEq(claim, PRINCIPAL, "guard: the whole principal is one claim at T4");
         assertGt(units, take, "the residual branch is the ORDINARY case: units exceed what the market takes");

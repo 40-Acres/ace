@@ -104,6 +104,11 @@ contract RefiTerms is IVaultTerms {
         return _reentries;
     }
 
+    /// @dev Hub-ask: no door, no flags.
+    function vaultMode() external pure returns (address, uint256) {
+        return (address(0), 0);
+    }
+
     function borrowTerms(address, BorrowRequest calldata, bytes calldata) external view returns (MarketParams memory, Terms memory) {
         return (_bmp, _bt);
     }
@@ -224,8 +229,7 @@ contract AceVaultRefinanceTest is WarpClock {
     function _deploy(uint192 total, uint256 lp) internal {
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         terms = new RefiTerms(predicted, address(ace));
-        ProductConfig memory pc =
-            ProductConfig({terms: address(terms), door: address(0), inKind: false, drainable: true, capTimelock: 3 days, minTenor: 1 days, maxTenor: 30 days});
+        ProductConfig memory pc = ProductConfig({terms: address(terms), drainable: true, capTimelock: 3 days, minTenor: 1 days, maxTenor: 30 days});
         CapListing[] memory caps = new CapListing[](2);
         (caps[0], caps[1]) = (CapListing(address(coll), UNCAPPED), CapListing(predicted, total));
         VaultConfig memory cfg = VaultConfig({

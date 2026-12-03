@@ -71,8 +71,7 @@ abstract contract AceVaultBaseRig is WarpClock {
 
     /// @dev The product config every suite starts from; the terms field is filled by `_deploy`.
     function _pc() internal pure returns (ProductConfig memory) {
-        return
-            ProductConfig({terms: address(0), door: address(0), inKind: false, drainable: true, capTimelock: CAP_LOCK, minTenor: RAIL_MIN, maxTenor: RAIL_MAX});
+        return ProductConfig({terms: address(0), drainable: true, capTimelock: CAP_LOCK, minTenor: RAIL_MIN, maxTenor: RAIL_MAX});
     }
 
     /// @dev The three caps a suite most often sets: the rig collateral's row, the wildcard and the total; a zero row is left unlisted.
@@ -81,10 +80,19 @@ abstract contract AceVaultBaseRig is WarpClock {
         return [row, wildcard, total];
     }
 
-    /// @dev Deploy a MockTerms at the address the next create takes, then the vault there, listing `c` against the rig collateral.
+    /// @dev Deploy a hub-ask MockTerms at the address the next create takes, then the vault there, listing `c` against the rig collateral.
     function _deploy(VaultConfig memory cfg, ProductConfig memory pc, uint192[3] memory c) internal returns (AceVault v, MockTerms t) {
+        return _deployMode(cfg, pc, c, address(0), 0);
+    }
+
+    /// @dev `_deploy`, its MockTerms answering `door` and `flags` as the vault's mode.
+    function _deployMode(VaultConfig memory cfg, ProductConfig memory pc, uint192[3] memory c, address door, uint256 flags)
+        internal
+        returns (AceVault v, MockTerms t)
+    {
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         t = new MockTerms(predicted, address(ace));
+        t.setMode(door, flags);
         pc.terms = address(t);
         VaultSeed.fund(cfg, predicted);
         v = new AceVault(cfg, pc, _listing(predicted, c), "Base", "bVLT");

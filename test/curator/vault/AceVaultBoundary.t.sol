@@ -11,6 +11,7 @@ import {AceVaultCaps, ProductConfig} from "../../../src/vault/libraries/AceVault
 import {AceVaultFlows, BorrowRequest, Terms} from "../../../src/vault/libraries/AceVaultFlows.sol";
 import {Extension, IRollPolicy} from "../../../src/interfaces/IRollPolicy.sol";
 import {IAceVaultDoor} from "../../../src/interfaces/IAceVaultDoor.sol";
+import {VaultMode} from "../../../src/interfaces/IVaultTerms.sol";
 import {MockERC20} from "../../mocks/MockERC20.sol";
 import {MockStakeVault} from "../../mocks/MockStakeVault.sol";
 import {AceVaultBaseRig} from "./AceVaultBaseRig.sol";
@@ -169,10 +170,10 @@ contract AceVaultBoundaryTest is AceVaultBaseRig {
         _expectBorrowRevert(address(coll), AceVaultCaps.TenorOutOfRail.selector);
     }
 
-    /// @notice The deploy refuses a rail outside a day to a year, or one whose ends cross; a rail at both ends deploys.
-    function test_rail_TheDeployRefusesARailOutsideADayToAYear() public {
+    /// @notice The deploy refuses a rail outside a minute to a year, or one whose ends cross; a rail at both ends deploys.
+    function test_rail_TheDeployRefusesARailOutsideAMinuteToAYear() public {
         ProductConfig memory pc = _pc();
-        pc.minTenor = 1 days - 1;
+        pc.minTenor = 1 minutes - 1;
         _expectDeployRevert(pc, AceVault.TenorRailOutOfBounds.selector);
         pc = _pc();
         pc.maxTenor = 365 days + 1;
@@ -181,9 +182,9 @@ contract AceVaultBoundaryTest is AceVaultBaseRig {
         (pc.minTenor, pc.maxTenor) = (10 days, 9 days);
         _expectDeployRevert(pc, AceVault.TenorRailOutOfBounds.selector);
         pc = _pc();
-        (pc.minTenor, pc.maxTenor) = (1 days, 365 days);
+        (pc.minTenor, pc.maxTenor) = (1 minutes, 365 days);
         (AceVault v,) = _deploy(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED));
-        assertEq(v.MIN_TENOR(), 1 days, "CONTROL: the rail at its floor deploys");
+        assertEq(v.MIN_TENOR(), 1 minutes, "CONTROL: the rail at its floor deploys");
         assertEq(v.MAX_TENOR(), 365 days, "and at its ceiling");
     }
 
@@ -199,24 +200,23 @@ contract AceVaultBoundaryTest is AceVaultBaseRig {
     /// @notice A door deploys only bound, a contract naming the vault; in-kind mode deploys, on a rail no longer than thirty days.
     function test_ADoorDeploysOnlyBoundAndInKindOnlyOnARailOfThirtyDays() public {
         ProductConfig memory pc = _pc();
-        pc.door = stranger;
-        _expectDeployRevert(pc, IAceVaultDoor.DoorNotBound.selector);
-        pc.door = address(new MockDoor(address(vault)));
-        _expectDeployRevert(pc, IAceVaultDoor.DoorNotBound.selector);
+        _expectModeRevert(pc, stranger, 0, IAceVaultDoor.DoorNotBound.selector);
+        _expectModeRevert(pc, address(new MockDoor(address(vault))), 0, IAceVaultDoor.DoorNotBound.selector);
         pc = _pc();
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
-        pc.door = address(new MockDoor(predicted));
-        pc.terms = address(new MockTerms(predicted, address(ace)));
+        MockDoor bound = new MockDoor(predicted);
+        MockTerms bt = new MockTerms(predicted, address(ace));
+        bt.setMode(address(bound), 0);
+        pc.terms = address(bt);
         VaultSeed.fund(_cfg(), predicted);
         AceVault d = new AceVault(_cfg(), pc, _listing(predicted, _caps(UNCAPPED, 0, UNCAPPED)), "Base", "bVLT");
-        assertEq(d.DOOR(), pc.door, "a bound door deploys");
+        assertEq(d.DOOR(), address(bound), "a bound door deploys");
         pc = _pc();
-        pc.inKind = true;
-        (AceVault v,) = _deploy(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED));
+        (AceVault v,) = _deployMode(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED), address(0), VaultMode.IN_KIND);
         assertTrue(v.IN_KIND(), "in-kind mode deploys");
         assertEq(v.MAX_TENOR(), 30 days, "premise: on a rail of exactly thirty days");
         pc.maxTenor = 30 days + 1;
-        _expectDeployRevert(pc, AceVault.TenorRailOutOfBounds.selector);
+        _expectModeRevert(pc, address(0), VaultMode.IN_KIND, AceVault.TenorRailOutOfBounds.selector);
     }
 
     /// @notice A vault deployed without a drain refuses it to every key, the curator and the guardian alike.
@@ -236,8 +236,14 @@ contract AceVaultBoundaryTest is AceVaultBaseRig {
     }
 
     function _expectDeployRevert(ProductConfig memory pc, bytes4 sel) internal {
+        _expectModeRevert(pc, address(0), 0, sel);
+    }
+
+    /// @dev `_expectDeployRevert`, its MockTerms answering `door` and `flags` as the vault's mode.
+    function _expectModeRevert(ProductConfig memory pc, address door, uint256 flags, bytes4 sel) internal {
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         MockTerms t = new MockTerms(predicted, address(ace));
+        t.setMode(door, flags);
         pc.terms = address(t);
         VaultSeed.fund(_cfg(), predicted);
         vm.expectRevert(sel);

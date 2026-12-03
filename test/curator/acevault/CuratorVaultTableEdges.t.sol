@@ -164,7 +164,7 @@ contract CuratorVaultTableEdgesTest is AceVaultRig {
     /// @notice The minPrincipal fits a uint128, the width the roll record stores a need in.
     function test_DeployRail_MinDebtWidth() public {
         Listing[] memory none = new Listing[](0);
-        assertEq(_termsWith(type(uint128).max, COVERAGE, none).MIN_PRINCIPAL(), type(uint128).max, "the widest is admitted");
+        assertEq(_termsWith(type(uint128).max, COVERAGE, none).minPrincipal(), type(uint128).max, "the widest is admitted");
         vm.expectRevert(CuratorTerms.BadTerms.selector);
         _termsWith(uint256(type(uint128).max) + 1, COVERAGE, none);
     }

@@ -20,6 +20,7 @@ import {AceVaultTail} from "./AceVaultTail.sol";
 /// @notice A COLLECT opens a payout batch, each token it brings home one payout, credited pro rata over every tracked share when the batch closes.
 /// @notice A BATCH CLOSES at a later block's first tracker step, on the tracked supply its own block ended with; a share borrowed inside it earns nothing.
 /// @notice Tracked shares are CHECKPOINTED by block, and a claim credits each payout at the holder's checkpoint for its batch's block.
+/// @notice A recoveries vault runs the same tracker with no payouts: its door's collect opens the batch, and the door pays the batch's holders.
 /// @dev DELEGATECALL-linked: it runs as the vault, from its guarded verbs or its share hook only; the library's call protection refuses a direct call.
 library AceVaultInKind {
     using SafeERC20 for IERC20;
@@ -57,7 +58,8 @@ library AceVaultInKind {
 
     /// @custom:storage-location erc7201:ace.inkind
     struct Layout {
-        uint256[4] reserved; // unused, so every member below keeps its fixed offset from the root
+        uint256 recoveries; // nonzero in recoveries mode, written once by the constructor: the door's collect opens a batch, and it pays the batch's holders
+        uint256[3] reserved; // unused, so every member below keeps its fixed offset from the root
         address[] paidTokens; // every token a payout ever carried, in the order of its first
         uint256 trackedSupply; // every holder's tracked balance summed: escrow counts, shares gifted to the vault do not
         uint48 batchCount; // batches so far; the latest is open while `foldBlock` is nonzero
@@ -68,7 +70,7 @@ library AceVaultInKind {
         mapping(address token => Payout[]) payouts; // each token's payouts, in batch order
     }
 
-    uint64 internal constant MAX_TENOR_RAIL = 30 days; // the in-kind rail ceiling: nothing settles before expiry, so NAV counts a dead loan whole that long
+    uint64 internal constant MAX_TENOR_RAIL = 30 days; // the in-kind rail ceiling: a recordless loan settles only at expiry, so NAV counts it whole that long
     uint256 internal constant MAX_SUPPLY = 1 << 160; // in-kind entry mints no share past this, far under the tracker's 208-bit counts
     uint256 internal constant CLAIM_BUDGET = 400; // steps one claim takes across its tokens; its worst call stays under about 3.9M gas, a quarter of 2^24
     uint256 internal constant TOKEN_CHARGE = 16; // steps a named token with payouts left costs before its walk: its searches and its transfer
@@ -117,11 +119,7 @@ library AceVaultInKind {
         }
         units = IERC20(token).balanceOf(address(this)) - held;
         if (units == 0) return 0;
-        uint256 batch = $.batchCount;
-        if ($.foldBlock == 0) {
-            ($.batchCount, $.foldBlock) = (uint48(++batch), uint48(block.number));
-            $.batches[batch].at = uint48(block.number);
-        }
+        uint256 batch = _openBatch($);
         Payout[] storage list = $.payouts[token];
         uint256 count = list.length;
         if (count != 0 && list[count - 1].batch == batch) {
@@ -131,6 +129,23 @@ library AceVaultInKind {
             list.push(Payout(uint48(batch), SafeCast.toUint208(units)));
         }
         emit Forfeited(loanId, token, units);
+    }
+
+    /// @notice A recoveries vault's door collect: open a batch at this block with no payouts, or share the one open here; an earlier one folds first.
+    /// @dev Entry then shuts for the rest of the block, by the vault's fold gate; exits stay open, and the next tracker step folds it.
+    function openBatch() internal {
+        Layout storage $ = inKindLayout();
+        _fold($);
+        _openBatch($);
+    }
+
+    /// @dev The open batch, opened at this block if none is; the caller has folded, so an open one is this block's.
+    function _openBatch(Layout storage $) private returns (uint256 batch) {
+        batch = $.batchCount;
+        if ($.foldBlock == 0) {
+            ($.batchCount, $.foldBlock) = (uint48(++batch), uint48(block.number));
+            $.batches[batch].at = uint48(block.number);
+        }
     }
 
     /* ============================== THE TRACKER ============================== */

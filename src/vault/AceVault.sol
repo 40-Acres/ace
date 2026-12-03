@@ -15,7 +15,7 @@ import {IAceVaultDoor} from "../interfaces/IAceVaultDoor.sol";
 import {HubRatePeriod} from "../interfaces/HubRatePeriod.sol";
 import {Extension, IRollPolicy} from "../interfaces/IRollPolicy.sol";
 import {IVaultDoor} from "../interfaces/IVaultDoor.sol";
-import {IVaultTerms, Lend} from "../interfaces/IVaultTerms.sol";
+import {IVaultTerms, Lend, VaultMode} from "../interfaces/IVaultTerms.sol";
 import {AceVaultCaps, CapListing, ProductConfig} from "./libraries/AceVaultCaps.sol";
 import {AceVaultFlows, BorrowRequest, Ctx, Request, Terms, VaultConfig, VaultLayout} from "./libraries/AceVaultFlows.sol";
 import {AceVaultInKind} from "./libraries/AceVaultInKind.sol";
@@ -35,6 +35,7 @@ import {AceVaultTail} from "./libraries/AceVaultTail.sol";
 /// @dev Door mode stores no hold: while a loss over unsold goods stands, a door's return books into NAV at once, so entry reopens at the close.
 /// @dev The rules of all five (the sync, the deferred gain, the hold, the refill and the fee) are `AceVaultNav`'s; this contract calls them.
 /// @dev Modes: hub-ask recovers a pot by the hub's inventory ask, door mode hands it to `DOOR` to sell, in kind pays it to the shares that bore the loss.
+/// @dev Recoveries is a door mode whose door pays a recovery to the shares that bore the loss, as of the collect's block; entry shuts for that block only.
 /// @dev The lending verbs are `borrow`, `extendFor`, `refinanceFor` and `drawMoreFor`; "the door" always means `DOOR`, which sells seized goods.
 /// @dev An exit request escrows shares for a later claim, like an ERC-7540 async redeem with no price locked; the requests' hold is idle kept for them.
 contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
@@ -46,9 +47,9 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
     error PerfFeeOutOfBounds(); // over the ceiling, or a change to or from zero
     error VestWindowOutOfBounds(); // a window too short to defer defeats the deferral as fully as zero; both ends railed
     error TimelockOutOfBounds(); // the cap timelock sits outside one to fourteen days
-    error TenorRailOutOfBounds(); // the tenor rail sits outside one day to a year, or its ends cross
+    error TenorRailOutOfBounds(); // the tenor rail sits outside a minute to a year, or its ends cross
     error TermsNotBound(); // the product names another vault, or has no code
-    error ModeUnbuilt(); // a verb of a mode this vault is not in: a hub-ask vault has no door to collect to
+    error ModeUnbuilt(); // a mode this vault does not serve: a flag bit this build lacks, or a verb of a mode it is not in, as a hub-ask collect
     error NotDrainable(); // the product was deployed without a drain
     error ZeroAssets(); // an exit or a claim that prices to nothing
     error SeedTooSmall(); // the config names a seed under MIN_SEED atoms
@@ -61,11 +62,12 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
     error NoRequest(); // there is no request to lapse
     error OverRequest(); // asked past the caller's request
     error ClaimUnderMin(); // the claim pays less than the caller's minimum
-    error InventoryUnsold(); // a settled pot of this vault's has not sold, or in kind is not yet home or came home this block: entry waits
+    error InventoryUnsold(); // a hub pot is unsold or a door key open, in kind is not yet home, or a tracked batch opened this block: entry waits
     error RecoveryVesting(); // hub-ask: a material loss over an unsold pot has cleared; entry waits to its stored second while the deferred gain stays material
     error NotGuardian(); // only the guardian exempts a dead pot, and a vault with none has no override
     error PotsMoved(uint256 settledPots); // a pot settled since the guardian read the count: re-read and resubmit
-    error OverSupply(); // in kind, entry mints no share past 2^160, so no holder's tracked count can overflow
+    error RecoveriesNoExemption(); // a recoveries vault exempts no pot: an entrant would share a recovery for a loss it never bore
+    error OverSupply(); // a tracked vault, in kind or recoveries, mints no share past 2^160, so no holder's tracked count can overflow
 
     uint16 public constant MAX_PERF_FEE_BPS = 5000; // < 10000 is load-bearing: at 100% a zero high-water makes the fee all of NAV, and the mint divides by zero
     uint64 public constant REQUEST_LEASE = 30 days; // a request lapses this long after it was last made or renewed
@@ -90,6 +92,7 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
     address public immutable override TERMS; // the product's terms contract
     address public immutable override DOOR; // where seized goods go and whence their cash returns; zero names none
     bool public immutable IN_KIND; // seized goods are paid out in kind to the shares that carried the loss, and never sold
+    bool internal immutable TRACKED; // in kind or recoveries: the tracker checkpoints every share move, and a batch open this block shuts entry
     bool public immutable DRAINABLE; // whether the drain can ever be switched on
     uint64 public immutable CAP_TIMELOCK; // how long a cap raise waits
     uint64 public immutable MIN_TENOR; // the rail's floor on every market's tenors and every drawn term
@@ -119,26 +122,30 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
     event DeadPotsExempted(uint256 unsold, uint256 settled);
 
     /// @notice Rail and set every field, book the seed and the deploy's caps, and register this vault as its own roll policy at the hub.
+    /// @notice The mode is the product's: its terms' `vaultMode`, asked once they are bound, names the door and the bits, none of them for hub-ask.
     /// @notice The seed is all of the asset this address holds, at least `cfg.seed`, minted at par to this vault; the product is not asked.
     /// @param cfg The vault's config, write-once but for the fee rate.
-    /// @param pc The product and how the vault lends for it.
+    /// @param pc The product's terms and how the vault lends for it.
     /// @param caps The caps live from the first block; anything unlisted reads zero, so a vault naming none lends nothing.
     constructor(VaultConfig memory cfg, ProductConfig memory pc, CapListing[] memory caps, string memory name_, string memory symbol_)
         ERC20(name_, symbol_)
         ERC4626(IERC20(cfg.asset))
     {
         if (cfg.curator == address(0) || cfg.curator == address(this)) revert ZeroCurator();
-        if (pc.inKind && (cfg.guardian == address(0) || cfg.guardian == address(this))) revert ZeroGuardian();
         if (cfg.perfFeeBps > MAX_PERF_FEE_BPS) revert PerfFeeOutOfBounds();
         if (cfg.vestWindow < MIN_VEST_WINDOW || cfg.vestWindow > MAX_VEST_WINDOW) revert VestWindowOutOfBounds();
         HubRatePeriod.requirePerYear(cfg.ace); // a hub with no code reverts `HubHasNoCode` there, a hub quoting no year `HubRateNotPerYear`
-        if (pc.door != address(0) && (pc.inKind || pc.door.code.length == 0 || IVaultDoor(pc.door).VAULT() != address(this))) {
-            revert IAceVaultDoor.DoorNotBound();
-        }
         if (pc.capTimelock < MIN_CAP_TIMELOCK || pc.capTimelock > MAX_CAP_TIMELOCK) revert TimelockOutOfBounds();
-        uint64 ceiling = pc.inKind ? AceVaultInKind.MAX_TENOR_RAIL : MAX_TENOR_RAIL;
-        if (pc.minTenor < MIN_TENOR_RAIL || pc.maxTenor > ceiling || pc.minTenor > pc.maxTenor) revert TenorRailOutOfBounds();
         if (pc.terms.code.length == 0 || IVaultTerms(pc.terms).VAULT() != address(this)) revert TermsNotBound();
+        (address door, uint256 flags) = IVaultTerms(pc.terms).vaultMode(); // the product declares the mode, read here once
+        if (flags & ~VaultMode.KNOWN != 0) revert ModeUnbuilt();
+        bool inKind = flags & VaultMode.IN_KIND != 0;
+        bool recoveries = flags & VaultMode.RECOVERIES != 0;
+        if (inKind && (cfg.guardian == address(0) || cfg.guardian == address(this))) revert ZeroGuardian();
+        if (door != address(0) && (inKind || door.code.length == 0 || IVaultDoor(door).VAULT() != address(this))) revert IAceVaultDoor.DoorNotBound();
+        if (recoveries && door == address(0)) revert ModeUnbuilt(); // recoveries is door mode: no door refuses here, and beside in kind a door refuses above
+        uint64 ceiling = inKind ? AceVaultInKind.MAX_TENOR_RAIL : MAX_TENOR_RAIL;
+        if (pc.minTenor < MIN_TENOR_RAIL || pc.maxTenor > ceiling || pc.minTenor > pc.maxTenor) revert TenorRailOutOfBounds();
         if (cfg.seed < MIN_SEED) revert SeedTooSmall();
         uint256 seed = IERC20(cfg.asset).balanceOf(address(this));
         if (seed < cfg.seed) revert SeedUnfunded();
@@ -150,11 +157,13 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
         AceVaultFlows.vaultLayout().perfFeeBps = cfg.perfFeeBps; // before the seed's booking, which carries the high-water only for a fee vault
         VEST_WINDOW = cfg.vestWindow;
         VEST_FLOOR = uint256(10) ** (decimals() - _decimalsOffset());
-        (TERMS, DOOR, IN_KIND, DRAINABLE) = (pc.terms, pc.door, pc.inKind, pc.drainable);
+        (TERMS, DOOR, IN_KIND, DRAINABLE) = (pc.terms, door, inKind, pc.drainable);
+        TRACKED = inKind || recoveries;
+        if (recoveries) AceVaultInKind.inKindLayout().recoveries = 1;
         (CAP_TIMELOCK, MIN_TENOR, MAX_TENOR) = (pc.capTimelock, pc.minTenor, pc.maxTenor);
-        (TAIL0, TAIL1, TAIL2, TAIL3) = _tail(cfg, pc);
+        (TAIL0, TAIL1, TAIL2, TAIL3) = _tail(cfg, pc, inKind, door != address(0));
         TAIL4 = AceVaultTail.word4(TITLE, pc.minTenor, pc.maxTenor);
-        AceVaultCaps.init(caps, pc.inKind, cfg.asset);
+        AceVaultCaps.init(caps, inKind, cfg.asset);
         SEED_SHARES = seed * VIRTUAL_SHARES; // par on an empty vault: `seed * (0 + 1e6) / (0 + 1)`
         _mintBooked(address(this), seed, seed * VIRTUAL_SHARES);
         emit Deposit(msg.sender, address(this), seed, seed * VIRTUAL_SHARES); // under the factory the sender is CREATE3's proxy: key the seed by owner
@@ -163,10 +172,14 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
     }
 
     /// @dev The suffix's first four words: `AceVaultTail.pack`'s, the terms across words 2 and 3, and the door bit in door mode.
-    function _tail(VaultConfig memory cfg, ProductConfig memory pc) private pure returns (bytes32 w0, bytes32 w1, bytes32 w2, bytes32 w3) {
-        (w0, w1, w2, w3) = AceVaultTail.pack(cfg.ace, cfg.curator, cfg.guardian, cfg.asset, pc.capTimelock, pc.inKind);
+    function _tail(VaultConfig memory cfg, ProductConfig memory pc, bool inKind, bool doorMode)
+        private
+        pure
+        returns (bytes32 w0, bytes32 w1, bytes32 w2, bytes32 w3)
+    {
+        (w0, w1, w2, w3) = AceVaultTail.pack(cfg.ace, cfg.curator, cfg.guardian, cfg.asset, pc.capTimelock, inKind);
         (w2, w3) = AceVaultTail.withTerms(w2, w3, pc.terms);
-        if (pc.door != address(0)) w0 = AceVaultTail.withDoor(w0);
+        if (doorMode) w0 = AceVaultTail.withDoor(w0);
     }
 
     // ---- the state at the root ----
@@ -331,7 +344,7 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
         _enter(receiver, assets, shares, nav);
     }
 
-    /// @dev Entry's opening, returning the NAV it prices at: the sync, the gates, then the fee, last because in kind its mint would move the batch they read.
+    /// @dev Entry's opening, returning the NAV it prices at: the sync, the gates, then the fee, last because tracked its mint would fold the batch they read.
     function _openEntry() internal returns (uint256 nav) {
         nav = _totalAssetsAt(_sync()); // the sync moves no value, so the gross it read is still gross
         uint256 deferred = unvested();
@@ -344,17 +357,17 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
         _collectFeeAt(nav);
     }
 
-    /// @dev Whether entry waits on a pot: one unsold at the hub or a door, or in kind a batch opened this block over tracked shares.
+    /// @dev Whether entry waits on a pot: one unsold at the hub or a door, or in a tracked vault a batch opened this block over tracked shares.
     function _unsold() internal view returns (bool) {
-        if (IN_KIND && AceVaultInKind.inKindLayout().foldBlock == block.number && AceVaultInKind.inKindLayout().trackedSupply != 0) return true;
+        if (TRACKED && AceVaultInKind.inKindLayout().foldBlock == block.number && AceVaultInKind.inKindLayout().trackedSupply != 0) return true;
         return AceVaultNav.potsUnsold(ACE, asset());
     }
 
-    /// @dev Refuses past the entry cap at `nav`, in assets for `mint` as for `deposit`; in kind also past `MAX_SUPPLY`, the fee collected first counted.
+    /// @dev Refuses past the entry cap at `nav`, in assets for `mint` as for `deposit`; tracked, also past `MAX_SUPPLY`, the fee collected first counted.
     function _enter(address receiver, uint256 assets, uint256 shares, uint256 nav) private {
         uint256 cap = _capAt(receiver, nav);
         if (assets > cap) revert ERC4626ExceededMaxDeposit(receiver, assets, cap);
-        if (IN_KIND && shares > Math.saturatingSub(AceVaultInKind.MAX_SUPPLY, totalSupply())) revert OverSupply();
+        if (TRACKED && shares > Math.saturatingSub(AceVaultInKind.MAX_SUPPLY, totalSupply())) revert OverSupply();
         _deposit(_msgSender(), receiver, assets, shares);
     }
 
@@ -377,17 +390,17 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
     }
 
     /// @notice ERC-4626: zero while entry is shut (spent, a gain vesting, an unsold pot or its recovery, a drain), else the cap; never reverts on the product.
-    /// @notice In kind it is also no more than the cash the shares left under `MAX_SUPPLY` price at, zero at the bound.
+    /// @notice Tracked, in kind or recoveries, it is also no more than the cash the shares left under `MAX_SUPPLY` price at, zero at the bound.
     function maxDeposit(address receiver) public view override returns (uint256) {
         (bool shut, uint256 nav) = _entryShut();
         if (shut) return 0;
-        if (!IN_KIND) return _capAt(receiver, nav);
+        if (!TRACKED) return _capAt(receiver, nav);
         uint256 quoteSupply = _quoteSupply(nav);
         (bool fits, uint256 scaled) = Math.tryMul(AceVaultInKind.headroom(quoteSupply), nav + 1);
         return Math.min(fits ? scaled / quoteSupply : type(uint256).max, _capAt(receiver, nav));
     }
 
-    /// @notice ERC-4626: `maxDeposit` in shares at the deposit preview's price; `type(uint256).max` for an uncapped vault; in kind, at most the shares left.
+    /// @notice ERC-4626: `maxDeposit` in shares at the deposit preview's price; `type(uint256).max` for an uncapped vault; tracked, at most the shares left.
     /// @dev Never reverts on the product, which reads zero on any failure; where cap times the quote supply overflows it saturates, over-reporting.
     function maxMint(address receiver) public view override returns (uint256) {
         (bool shut, uint256 nav) = _entryShut();
@@ -395,7 +408,7 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
         uint256 quoteSupply = _quoteSupply(nav);
         (bool fits, uint256 scaled) = Math.tryMul(_capAt(receiver, nav), quoteSupply);
         uint256 shares = fits ? scaled / (nav + 1) : type(uint256).max;
-        return IN_KIND ? Math.min(shares, AceVaultInKind.headroom(quoteSupply)) : shares;
+        return TRACKED ? Math.min(shares, AceVaultInKind.headroom(quoteSupply)) : shares;
     }
 
     /// @dev `_openEntry`'s gates as a view, on the deferred gain its sync would leave; the verb charges its fee after them, so the view reads what they read.
@@ -771,7 +784,7 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
         _sweep();
     }
 
-    /// @notice Take a sale's cash from the door against a seized collateral, and close it from the entry gate if `closes`. THE DOOR ONLY.
+    /// @notice Take `cash` from the door against key `collateral`, and close the key from the entry gate if `closes`. THE DOOR ONLY.
     /// @notice Any key takes cash; only `(collateral, 0, false)` refuses. The cash lowers the drawdown one for one.
     /// @notice While a loss over unsold goods stands it books into NAV at once, but for the burnt gain it re-covers, which vests; else it all vests.
     function returnProceeds(address collateral, uint256 cash, bool closes) external {
@@ -854,20 +867,13 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
 
     /// @notice Exempt the pots and door goods standing now from the entry gate, for those that can never sell. GUARDIAN ONLY; none without one.
     /// @notice Refuses `PotsMoved` if the settled count moved; a later settlement, a stranger's too, voids it. In hub-ask it marks the hold as a sync does.
-    function exemptDeadPots(uint256 expectedSettled) external nonReentrant {
-        if (GUARDIAN == address(0) || _msgSender() != GUARDIAN) revert NotGuardian();
-        (uint256 unsoldPots, uint256 settledPots) = IAceLenderOps(ACE).lenderUnresolved(address(this), asset());
-        if (settledPots != expectedSettled) revert PotsMoved(settledPots);
-        VaultLayout storage $ = AceVaultFlows.vaultLayout();
-        bool hubAsk = !IN_KIND && DOOR == address(0); // a door vault never writes the hold, as no sync of its would clear it
-        if (hubAsk && AceVaultNav.unsold(unsoldPots, $.openSeized, settledPots, $.exemptSettled) && AceVaultNav.lossMarks($.navMark, grossNav())) {
-            $.troughHold = AceVaultNav.TROUGH_MARKED; // the sync's mark rule, never its clear: a sync clears over the vest it just stamped
-        }
-        $.exemptSettled = settledPots;
-        emit DeadPotsExempted(unsoldPots, settledPots);
+    /// @notice A recoveries vault refuses it `RecoveriesNoExemption`, so there a hub pot shuts entry until the door collects it, one never collected for good.
+    function exemptDeadPots(uint256 expectedSettled) external {
+        expectedSettled; // compiles to nothing; it keeps the input's ABI name
+        _return(_fwd(address(AceVaultFlows)));
     }
 
-    // ---- in kind: the claim and the tracker ----
+    // ---- the tracker: in kind's claim, the raw read, and the share hook, in kind or recoveries ----
 
     /// @notice Pay the caller its credit of each named token to `to`, without exiting; a call walks them in order within a bounded budget, the rest next call.
     /// @notice Name only tokens with payouts left (the lens's `unclaimedPayouts`), the most wanted first; preview one call by an `eth_call` of it.
@@ -891,15 +897,15 @@ contract AceVault is ERC4626, ReentrancyGuardTransient, IAceVaultDoor {
         }
     }
 
-    /// @dev Name `who` in the tracker's context word for the one share move about to run, in kind only; zero clears it.
+    /// @dev Name `who` in the tracker's context word for the one share move about to run, tracked only; zero clears it.
     function _context(address who) private {
-        if (IN_KIND) TransientSlot.tstore(TransientSlot.asAddress(AceVaultInKind.CONTEXT), who);
+        if (TRACKED) TransientSlot.tstore(TransientSlot.asAddress(AceVaultInKind.CONTEXT), who);
     }
 
-    /// @dev Every share move, then in kind the tracker's leg, linked code that calls no other contract; no supply bound here, so no exit can revert on it.
+    /// @dev Every share move, then tracked the tracker's leg, linked code that calls no other contract; no supply bound here, so no exit can revert on it.
     function _update(address from, address to, uint256 value) internal override {
         super._update(from, to, value);
-        if (IN_KIND) AceVaultInKind.moved(from, to, value);
+        if (TRACKED) AceVaultInKind.moved(from, to, value);
     }
 
     // ---- the share token: every move takes the lock ----

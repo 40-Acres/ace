@@ -23,6 +23,7 @@ library AceVaultMunged {
     bytes4 private constant SUBMIT_WRITE_OFF = bytes4(keccak256("submitWriteOff(address)"));
     bytes4 private constant ACCEPT_WRITE_OFF = bytes4(keccak256("acceptWriteOff(address)"));
     bytes4 private constant REVOKE_WRITE_OFF = bytes4(keccak256("revokeWriteOff(address)"));
+    bytes4 private constant EXEMPT_DEAD_POTS = bytes4(keccak256("exemptDeadPots(uint256)"));
     bytes4 private constant EXTEND_FOR = bytes4(keccak256("extendFor(uint256,uint256,uint256,bytes,bytes)"));
     bytes4 private constant REFINANCE_FOR = bytes4(keccak256("refinanceFor(uint256,address,uint256,uint64,uint256,uint256,uint64,uint256,address,bytes)"));
     bytes4 private constant DRAW_MORE_FOR = bytes4(keccak256("drawMoreFor(uint256,uint256,uint256,uint256,uint64,bytes)"));
@@ -94,6 +95,8 @@ library AceVaultMunged {
             AceVaultFlows.acceptWriteOff(abi.decode(msg.data[4:], (address)));
         } else if (s == REVOKE_WRITE_OFF) {
             AceVaultFlows.revokeWriteOff(abi.decode(msg.data[4:], (address)));
+        } else if (s == EXEMPT_DEAD_POTS) {
+            AceVaultFlows.exemptDeadPots(abi.decode(msg.data[4:], (uint256)));
         } else if (s == EXTEND_FOR) {
             return _extendFor();
         } else if (s == REFINANCE_FOR) {

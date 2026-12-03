@@ -4,6 +4,7 @@ pragma solidity 0.8.36;
 import {Test} from "forge-std/Test.sol";
 import {WarpClock} from "../utils/WarpClock.sol";
 import {Ace} from "../../src/ace/hub/Ace.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {Loan, MarketParams, OpenBounds} from "../../src/ace/hub/Types.sol";
 import {NotSettleable} from "../../src/ace/hub/Settlement.sol";
 import {PositionManager} from "../../src/ace/positions/PositionManager.sol";
@@ -157,8 +158,8 @@ contract AceMultiPairRecordTest is WarpClock {
         assertEq(read.loan(loanB).debt, PRINCIPAL, "pair B keeps working through pair A's outage");
 
         Loan memory l = read.loan(loanA);
-        _warpTo(uint256(l.expiry) + 1);
-        ace.forceClose(loanA); // maturity reads no price: tenor bounds the outage
+        _warpTo(uint256(l.expiry) + Constants.SETTLE_DARK_GRACE);
+        ace.forceClose(loanA); // past the grace a dark price takes the need: tenor plus the grace bounds the outage
         assertTrue(read.loan(loanA).closedAt != 0, "expiry settles regardless of the record");
     }
 }

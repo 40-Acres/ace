@@ -6,6 +6,7 @@ import {VmSafe} from "forge-std/Vm.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Ace, PushGasOutOfRange} from "../../src/ace/hub/Ace.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {Lender} from "../../src/ace/hub/Lender.sol";
 import {MarketParams, OpenBounds} from "../../src/ace/hub/Types.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
@@ -253,7 +254,8 @@ contract AcePushGasInertSweepTest is PushGasProbeRig {
 
 /// @title AcePushGasDemand
 /// @notice AN EMPTY POOL DEMANDS NOTHING, AND A FUNDED ONE DEMANDS EXACTLY THE PUBLISHED `PUSH_FLOOR`, on ONE close in two states.
-/// @dev The subject is a DUST loan whose close credits nothing (fee escrow rounds to zero), the recorded residual case.
+/// @dev The subject is a DUST loan whose close credits nothing (fee escrow rounds to zero), in a RECORDLESS market.
+/// @dev Recordless so the close reads no record: a recorded close's least limit is bound by the record read's own floor, which hides the gap.
 /// @dev State A: the lender collected, so the close pushes nothing. State B: a stranger's partial repay credited the pair.
 /// @dev The close's own work is the same in both, so their least limits differ by the floor, short by what `EDGE_SLACK` absorbs.
 /// @dev A's least limit is bound by EIP-150's 1/64 retention at the `Settlement.forceClose` delegatecall, not by its total use; B's by the push gate.
@@ -272,7 +274,7 @@ contract AcePushGasDemandTest is PushGasProbeRig {
     function setUp() public override {
         super.setUp();
         MarketParams memory p = AceFixtures.marketParams(quote, address(coll));
-        p.record = address(record);
+        p.record = address(0);
         p.lender = alice;
         p.minTenor = 7 days;
         p.maxTenor = TEN30;
@@ -502,8 +504,8 @@ contract AcePushGasRailDemandTest is PushGasDoorRig {
 }
 
 /// @title AcePushGasBurningRecordPush
-/// @notice A record that burns every unit of gas it is handed cannot stop `forceClose`, which calls no record: at the tx cap it settles and pays.
-/// @dev The row asks whether the close actually pushed the lender, since a close that pushed nothing would never charge the floor it budgets.
+/// @notice A record that burns every unit of gas it is handed cannot stop `forceClose` past the grace: the capped read burns only its budget, then it settles
+/// and pays. @dev The row asks whether the close actually pushed the lender, since a close that pushed nothing would never charge the floor it budgets.
 contract AcePushGasBurningRecordPushTest is WarpClock {
     MockERC20 internal usdc;
     MockERC20 internal coll;
@@ -547,7 +549,7 @@ contract AcePushGasBurningRecordPushTest is WarpClock {
         coll.approve(address(d.positionManager), COLL);
         uint256 loanId = d.ace.open(d.id, COLL, PRINCIPAL, TEN7, borrower, OpenBounds(0, 0, 0));
         vm.stopPrank();
-        _warpTo(d.read.loan(loanId).expiry + 1);
+        _warpTo(uint256(d.read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         burnRecord.setBurning(true);
         uint256 had = usdc.balanceOf(alice);
         vm.recordLogs();

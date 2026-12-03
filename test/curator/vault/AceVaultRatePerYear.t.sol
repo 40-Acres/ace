@@ -27,11 +27,14 @@ contract AceVaultRatePerYearTest is AceVaultBaseRig {
             vault: address(0xBEEF),
             ace: hub,
             asset: address(usdc),
+            settings: address(0),
             minPrincipal: MIN_P,
             coverageWad: 1.4e18,
             timelock: 3 days,
             minTenor: 1 days,
-            maxTenor: 365 days
+            maxTenor: 365 days,
+            door: false,
+            inKind: false
         });
     }
 

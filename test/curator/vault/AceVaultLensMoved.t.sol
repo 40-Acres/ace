@@ -7,6 +7,7 @@ import {Loan, MarketParams} from "../../../src/ace/hub/Types.sol";
 import {AceVault} from "../../../src/vault/AceVault.sol";
 import {AceVaultCaps, ProductConfig} from "../../../src/vault/libraries/AceVaultCaps.sol";
 import {AceVaultFlows, BorrowRequest, Terms} from "../../../src/vault/libraries/AceVaultFlows.sol";
+import {VaultMode} from "../../../src/interfaces/IVaultTerms.sol";
 import {AceVaultBaseRig} from "./AceVaultBaseRig.sol";
 import {AceVaultDoorRig} from "./AceVaultDoorRig.sol";
 import {MockTerms} from "./MockTerms.sol";
@@ -159,8 +160,7 @@ contract AceVaultLensMovedTest is LensMovedChecks {
     /// @notice C8: on an in-kind vault the preview takes the in-kind mode, as the borrow does.
     function test_Preview_InKindEqualsTheBorrow() public {
         ProductConfig memory pc = _pc();
-        pc.inKind = true;
-        (AceVault ik, MockTerms t) = _deploy(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED));
+        (AceVault ik, MockTerms t) = _deployMode(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED), address(0), VaultMode.IN_KIND);
         (vault, terms) = (ik, t);
         MarketParams memory m = _market(address(coll), record);
         m.inventoryAsk = false;

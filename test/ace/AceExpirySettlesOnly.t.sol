@@ -4,6 +4,7 @@ pragma solidity 0.8.36;
 import {FullMath} from "@uniswap/v4-core/src/libraries/FullMath.sol";
 import {Ace, PushRefused} from "../../src/ace/hub/Ace.sol";
 import {AceLens} from "../../src/ace/lens/AceLens.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {LoanClosed, NotExpired} from "../../src/ace/hub/Settlement.sol";
 import {MarketParams, OpenBounds} from "../../src/ace/hub/Types.sol";
 import {PositionManager} from "../../src/ace/positions/PositionManager.sol";
@@ -33,7 +34,7 @@ interface IFundable {
 
 /// @title AceExpirySettlesOnlyTest
 /// @notice MANUAL RENEWAL'S EXPIRY: `forceClose` is the one settle verb, from the expiry second, and it only settles.
-/// @notice It asks no roll policy and calls no record; a dying record, any policy and a hostile quote leave it able to settle.
+/// @notice It asks no roll policy and reads the record's price alone; a dying record holds it for the grace, never longer, and no policy or quote stops it.
 /// @notice The rows `AceSettleExpiredHardening` and the two pause suites held with no `forceClose` twin are ported here (review R-3).
 /// @dev Reasoning: the design record, Q1,.
 contract AceExpirySettlesOnlyTest is WarpClock {
@@ -181,10 +182,10 @@ contract AceExpirySettlesOnlyTest is WarpClock {
         assertEq(read.unitsOwedOf(loanId, keeper), sliver, "the keeper is credited the sliver at the funding floor");
     }
 
-    /// @notice A sick, a dark and a silent record each leave the loan settleable: `forceClose` reads none of them.
+    /// @notice A sick, a dark and a silent record each leave the loan settleable once the grace past expiry has run, at the need.
     function test_ASickDarkOrSilentRecordCannotStopIt() public {
         uint256 loanId = _loan();
-        _warpTo(read.loan(loanId).expiry);
+        _warpTo(uint256(read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         for (uint256 mode; mode < 3; mode++) {
             uint256 snap = vm.snapshotState();
             if (mode == 0) rec.setSick(true);
@@ -198,12 +199,12 @@ contract AceExpirySettlesOnlyTest is WarpClock {
         }
     }
 
-    /// @notice It asks no roll policy and calls no record: a consenting policy is named, and neither is reached.
-    function test_ItAsksNoPolicyAndCallsNoRecord() public {
+    /// @notice It asks no roll policy and reads the record's price exactly once, the take's: a consenting policy is named and never reached.
+    function test_ItAsksNoPolicyAndReadsOnlyTheRecordsPrice() public {
         uint256 loanId = _loan();
         _warpTo(read.loan(loanId).expiry);
         vm.expectCall(policy, abi.encodeWithSelector(IRollPolicy.admitsExtension.selector), 0);
-        vm.expectCall(address(rec), abi.encodeWithSelector(IPersistenceRecord.minPrice.selector), 0);
+        vm.expectCall(address(rec), abi.encodeWithSelector(IPersistenceRecord.minPrice.selector), 1);
         vm.expectCall(address(rec), abi.encodeWithSelector(IPersistenceRecord.persistedBelowSettle.selector), 0);
         vm.expectCall(address(rec), abi.encodeWithSelector(IPersistenceRecord.persistedBelowDistress.selector), 0);
         vm.prank(keeper);

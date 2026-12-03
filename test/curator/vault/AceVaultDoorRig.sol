@@ -79,12 +79,13 @@ abstract contract AceVaultDoorRig is AceVaultBaseRig {
         _lp(alice, LP_CASH);
     }
 
-    /// @dev A MockDoor, then a MockTerms, both naming the address the vault's create takes, then the door-mode vault there.
+    /// @dev A MockDoor, then a MockTerms naming it as the door, both naming the address the vault's create takes, then the door-mode vault there.
     function _deployDoor(VaultConfig memory cfg, ProductConfig memory pc, uint192[3] memory c) internal returns (AceVault v, MockTerms t, MockDoor d) {
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
         d = new MockDoor(predicted);
         t = new MockTerms(predicted, address(ace));
-        (pc.terms, pc.door) = (address(t), address(d));
+        t.setMode(address(d), 0);
+        pc.terms = address(t);
         VaultSeed.fund(cfg, predicted);
         v = new AceVault(cfg, pc, _listing(predicted, c), "Door", "dVLT");
         assertEq(address(v), predicted, "rig: the vault landed off its predicted address");

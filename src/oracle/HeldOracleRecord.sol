@@ -10,7 +10,7 @@ import {SequencerUptime} from "./SequencerUptime.sol";
 
 /// @title HeldOracleRecord
 /// @notice ORACLE-class record for one ordered pair on an L2: a Chainlink feed, gated by the sequencer's uptime, quote atoms per collateral atom at 2^96.
-/// @notice THE PRICE IS THE LATEST FIT ROUND: `minPrice` holds a zero-length window, so a borrow, a crank and a band-on take all price off that one round.
+/// @notice THE PRICE IS THE LATEST FIT ROUND: `minPrice` holds a zero-length window, so a borrow, a crank and every recorded take all price off that one round.
 /// @notice THE SETTLE TWIN HOLDS: under `x` on every round of the last HOLD and the one standing at its start, each printed past the grace.
 /// @notice Every other read is dark (0/false) only while the sequencer is down, inside its post-restart grace, or the round is stale.
 /// @dev No owner and no setter: the feed, the pair, the staleness and the grace are fixed at construction, inside the rails.
@@ -103,7 +103,7 @@ contract HeldOracleRecord is IPersistenceRecord {
 
     /// @notice Whether new credit may open: the sequencer is past its grace and the feed is live, with a round printed after the grace.
     /// @dev Stricter than the price, which is live past the grace on the round standing then; `CuratorTerms` never reads it.
-    function creditOpen() external view returns (bool) {
+    function creditOpen() external view virtual returns (bool) {
         (uint256 p, uint256 updated, bool up, uint256 startedAt) = _spot();
         return p != 0 && _live(up, startedAt, updated);
     }
@@ -111,7 +111,7 @@ contract HeldOracleRecord is IPersistenceRecord {
     /* ============================== INTERNALS ============================== */
 
     /// @dev The latest fit round's price while the sequencer is up and strictly past its grace, else 0.
-    function _lit() internal view returns (uint256) {
+    function _lit() internal view virtual returns (uint256) {
         (uint256 p,, bool up, uint256 startedAt) = _spot();
         return SequencerUptime.pastGrace(up, startedAt, GRACE) ? p : 0;
     }

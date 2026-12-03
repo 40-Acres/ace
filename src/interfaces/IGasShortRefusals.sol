@@ -6,5 +6,5 @@ pragma solidity 0.8.36;
 /// @notice Each means the caller's gas limit could not hand a capped ask its whole fixed budget: resend with more gas.
 interface IGasShortRefusals {
     error PolicyGasShort(); // short of the roll-policy ask's budget, on an extension or a same-market refinance's reuse ask
-    error RecordGasShort(); // short of a band-on settlement's price read, on `finalize` or `forceClose`
+    error RecordGasShort(); // short of the capped price read, on `deleverage`, or on `finalize` or `forceClose` in a recorded market
 }

@@ -127,7 +127,7 @@ struct Cfg {
     uint256 unitScale;
     address positionTitle; // the position collection
     address positionManager; // the ONE position manager, a hub immutable a library cannot read itself
-    uint256 policyGas; // the gas a capped ask (the roll policy, a band-on settlement's price) hands its callee, a hub value a library cannot read
+    uint256 policyGas; // the gas a capped ask (the roll policy, a crank's or a settlement's price read) hands its callee, a hub value a library cannot read
     uint256 protocolShareBps; // the live origination share, filled only by `_feeCache`; any other Cfg reads zero, which prices a fee with no protocol cut
 }
 

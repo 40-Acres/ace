@@ -53,11 +53,14 @@ contract CuratorTermsDrawMoreTest is AceVaultBaseRig {
             vault: predicted,
             ace: address(ace),
             asset: address(usdc),
+            settings: address(0),
             minPrincipal: MIN_P,
             coverageWad: COVERAGE,
             timelock: ROW_LOCK,
             minTenor: RAIL_MIN,
-            maxTenor: RAIL_MAX
+            maxTenor: RAIL_MAX,
+            door: false,
+            inKind: false
         });
         t = new CuratorTerms(c, l);
         ProductConfig memory pc = _pc();

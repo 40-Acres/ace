@@ -176,13 +176,12 @@ contract AceSettlementTest is WarpClock {
     // ============ the title transfer itself ============
 
     /// @dev The two roundings AGREE: custody retires the ceiled take and the pot books that same figure.
-    /// @dev Inside the term the take is the claim at the trigger, `ceil(lot * 1e18 / k)`, capped at the coverage line, never under the claim's ceiled need.
+    /// @dev The take is the claim at the record's price, `ceil(claim * unitScale / minPrice)`, never under the claim's ceiled need.
     /// @dev So a covered settlement leaves NO sub-unit resting on the hub outside a class's pot.
     function test_Finalize_ConvertsClaimsToInventoryAtTheirOwnTickPrices() public {
         uint256 loanId = _openStd(); // one claim, 4,500 at T4
-        uint256 k = ace.idToMarketParams(id).minCoverageWad;
-        uint256 line = FullMath.mulDivRoundingUp(k * 4_500e6, UNIT_SCALE, T4 * 1e18) + 1; // the coverage line, requiredAt plus one atom
-        uint256 taken = Math.max(_need(4_500e6, T4), Math.min(FullMath.mulDivRoundingUp(COLL, 1e18, k), line)); // what leaves custody and the pot books
+        uint256 ps = record.minPrice(address(usdc), address(vault));
+        uint256 taken = Math.max(_need(4_500e6, T4), FullMath.mulDivRoundingUp(4_500e6, UNIT_SCALE, ps)); // what leaves custody and the pot books
         /// @dev DEBT-based and converted at the loan's funding floor, so pay tracks the obligation.
         /// @dev The keeper supplies no capital to a title transfer, so it is not paid off the over-collateralization.
         /// @dev Mirrors `LoanAccounting.sliverUnits` exactly.
@@ -192,7 +191,7 @@ contract AceSettlementTest is WarpClock {
         vm.prank(keeper);
         ace.finalize(loanId);
 
-        assertEq(read.invPotOf(id, loanId), taken, "inside the term the pot is the claim at the trigger capped at the line, ceiled");
+        assertEq(read.invPotOf(id, loanId), taken, "the pot is the claim at the record, never under the need, ceiled");
         assertEq(read.claimOf(id, loanId), 0, "the claim is gone: title moved instead of cash");
         assertEq(read.unitsOwedOf(loanId, keeper), sliver, "the keeper's in-kind sliver comes off the top");
         vm.prank(keeper);

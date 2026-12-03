@@ -71,8 +71,7 @@ contract AceVaultDrawMoreForTest is WarpClock {
         record.setObserved(AceFixtures.px(2e18, address(usdc), address(coll)));
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         terms = new RefiTerms(predicted, address(ace));
-        ProductConfig memory pc =
-            ProductConfig({terms: address(terms), door: address(0), inKind: false, drainable: true, capTimelock: 3 days, minTenor: 1 days, maxTenor: 30 days});
+        ProductConfig memory pc = ProductConfig({terms: address(terms), drainable: true, capTimelock: 3 days, minTenor: 1 days, maxTenor: 30 days});
         CapListing[] memory caps = new CapListing[](2);
         (caps[0], caps[1]) = (CapListing(address(coll), UNCAPPED), CapListing(predicted, UNCAPPED));
         VaultConfig memory cfg = VaultConfig({

@@ -37,6 +37,8 @@ contract MockTerms is IVaultTerms {
     Mode public consentMode;
     address public refusedBorrower;
     address public shut; // the one receiver the entry cap answers zero for, whatever its mode
+    address public modeDoor; // the door `vaultMode` names; zero is none
+    uint256 public modeFlags; // the flags `vaultMode` answers; with no door, zero is hub-ask
 
     address public reenterTarget;
     bytes public reenterData;
@@ -82,6 +84,15 @@ contract MockTerms is IVaultTerms {
 
     function setShut(address who) external {
         shut = who;
+    }
+
+    /// @dev The mode the vault's constructor reads once: set it before the vault is built, as a later change reaches no vault.
+    function setMode(address door, uint256 flags) external {
+        (modeDoor, modeFlags) = (door, flags);
+    }
+
+    function vaultMode() external view returns (address, uint256) {
+        return (modeDoor, modeFlags);
     }
 
     /// @dev Arm a re-entry from either write call; the call it makes is recorded, never bubbled.

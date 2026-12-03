@@ -87,11 +87,14 @@ contract AceVaultAskReserveHubTest is AceVaultBaseRig {
                 vault: predicted,
                 ace: address(ace),
                 asset: address(usdc),
+                settings: address(0),
                 minPrincipal: 10e6,
                 coverageWad: 1.4e18,
                 timelock: 3 days,
                 minTenor: RAIL_MIN,
-                maxTenor: RAIL_MAX
+                maxTenor: RAIL_MAX,
+                door: false,
+                inKind: false
             }),
             l
         );

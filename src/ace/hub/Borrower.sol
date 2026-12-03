@@ -446,7 +446,7 @@ library Borrower {
     }
 
     /// @dev THE NON-HOLDER RULE: the record at or above the price, the record at or above the deleverage band's level, and the term's last quarter.
-    /// @dev So a stranger lands only where the holder's book settlement at expiry is out of the money and no crank can open.
+    /// @dev So a stranger lands only where settlement at expiry would take just the need, the record at or over the price, and no crank can open.
     /// @dev The band level is `Deleverage`'s own spelling; with no record the cap reads max, so price and band are vacuous and the clock alone holds.
     /// @dev The rule prices the put at the RECORD: a record lagging a fall lets a last-block extension land at a true price under the market's.
     function _strangerLeg(Cfg memory c, Extension memory e, uint256 cap) private view returns (bytes4) {
@@ -800,7 +800,7 @@ library Borrower {
         return word;
     }
 
-    /// @notice THE capped read of the windowed minimum, ONE for the crank and a band-on settlement, so both clear the debt at one price.
+    /// @notice THE capped read of the windowed minimum, ONE for the crank and every recorded settlement, so both clear the debt at one price.
     /// @dev Under `policyGas`: a record over the budget is DARK to both, never sold at by the crank while settlement cannot read it.
     /// @dev `answered` false is no answer, `RecordUnreadable` (a revert, a short return, no code, a burned budget); an answered zero is `NoRecordPrice`.
     /// @dev A limit that cannot hand the record the whole budget reverts `RecordGasShort`, so no caller can starve the read dark.

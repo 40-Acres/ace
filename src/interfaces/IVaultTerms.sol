@@ -16,12 +16,20 @@ enum Lend {
 struct RefinanceRequest {
     address collateral;
     uint256 principal;
-    uint64 tenor; // zero takes the market's shortest
+    uint64 tenor; // zero takes the terms' default: the market's shortest, or a week under the stocks terms
     uint256 minPayout; // the least net cash the holder accepts
     uint256 minBufferWad;
     uint64 deadline; // the latest second the refinance may land, or zero for none
     uint256 withdrawUnits; // collateral the successor releases
     address withdrawTo; // where released collateral goes; never the vault
+}
+
+/// @title VaultMode
+/// @notice The bits of `IVaultTerms.vaultMode`'s flags.
+library VaultMode {
+    uint256 internal constant IN_KIND = 1; // seized goods are paid out in kind to the shares that carried the loss
+    uint256 internal constant RECOVERIES = 2; // door mode whose recoveries the door pays to the shares that bore the loss, as of the collect's block
+    uint256 internal constant KNOWN = IN_KIND | RECOVERIES; // the bits this vault build serves
 }
 
 /// @title IVaultTerms
@@ -34,6 +42,11 @@ struct RefinanceRequest {
 interface IVaultTerms {
     /// @notice The one vault this product serves; the vault's constructor refuses a product naming any other.
     function VAULT() external view returns (address);
+
+    /// @notice The vault's mode, which the product declares: read once by the vault's constructor, never again.
+    /// @return door Where seized goods go, zero for none; no door and no flags is hub-ask mode, and the recoveries bit needs a door.
+    /// @return flags A `VaultMode` bitmask; a bit the vault does not serve refuses the deploy.
+    function vaultMode() external view returns (address door, uint256 flags);
 
     /// @notice The market a borrow lands in and the draw admitted, for this borrower, request and payload; refuses by revert.
     /// @param borrower Who asks: the vault's caller.

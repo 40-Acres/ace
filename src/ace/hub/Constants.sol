@@ -24,11 +24,11 @@ library Constants {
     uint256 internal constant PUSH_TAIL = 40_000; // the lender push's frame past its budget, 2x measured: a from-zero restore is 20k of it
     uint256 internal constant POLICY_TAIL = 300; // a capped ask's gas between its floor check and its STATICCALL, warm target, 2x measured
 
-    // ---- the capped ask: a fixed budget per deploy, railed here, for the roll policy and a band-on settlement's price read ----
+    // ---- the capped ask: a fixed budget per deploy, railed here, for the roll policy and the price read a crank or a settlement makes ----
 
     uint256 internal constant MIN_POLICY_GAS = 50_000; // the budget's floor: a policy reading a record and two params needs well under it
     uint256 internal constant MAX_POLICY_GAS = 500_000; // its ceiling: on a chain charging the whole limit, every capped ask carries it
-    uint64 internal constant SETTLE_DARK_GRACE = 3 days; // band on, how long past expiry a dark record holds both settle doors before they take the need
+    uint64 internal constant SETTLE_DARK_GRACE = 3 days; // how long past expiry a dark record holds both settle doors before they take the need
 
     // ---- genesis rails: the universal envelope, enforced by MarketInit ----
 

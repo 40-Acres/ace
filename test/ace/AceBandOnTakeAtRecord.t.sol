@@ -11,13 +11,14 @@ import {PushGasShort} from "../../src/ace/hub/Ace.sol";
 import {AceVaultFlows} from "../../src/vault/libraries/AceVaultFlows.sol";
 import {IGasShortRefusals} from "../../src/interfaces/IGasShortRefusals.sol";
 import {PolicyGasShort, RecordGasShort} from "../../src/ace/hub/libraries/Probe.sol";
+import {NotExpired} from "../../src/ace/hub/Settlement.sol";
 
 /// @title AceBandOnTakeAtRecord
-/// @notice THE RULE (#944, #945): a BAND-ON market's title transfer takes the debt at the record, `ceil(claim * unitScale / minPrice)`, at both doors.
-/// @notice Never less than the claim's need at the price, never past the lot less the sliver; the crank sizes and fills at that same read.
+/// @notice THE RULE (#944, #945, #1000): a RECORDED market's title transfer takes the debt at the record, `ceil(claim * unitScale / minPrice)`, at both doors.
+/// @notice Band on or off alike; never less than the claim's need at the price, never past the lot less the sliver; a band-on crank sells at that same read.
 /// @notice A dark record closes the door: inside the term `finalize` refuses `NoRecordPrice`; from expiry both doors refuse for a grace, then take the need.
 /// @notice The read is capped at the hub's policy budget, and a caller who cannot hand the record the whole budget is refused, never priced at the fallback.
-/// @dev Band-off and recordless markets are the controls: their takes are unchanged.
+/// @dev A recordless market is the control: its take, the coverage line, is unchanged.
 contract AceBandOnTakeAtRecordTest is FairnessHarness {
     uint256 internal constant GRACE = 3 days; // the dark-record grace past expiry the build rules
     bytes4 internal constant RECORD_GAS_SHORT = bytes4(keccak256("RecordGasShort()")); // spelled by hash so this suite compiles before the error exists
@@ -176,8 +177,13 @@ contract AceBandOnTakeAtRecordTest is FairnessHarness {
     /// @dev Zero is `NoRecordPrice`, the record ANSWERED; every other way is `RecordUnreadable`, no answer, as `Borrower.recordState` names them.
     /// @dev Via `finalize` the print is under the trigger, so the loan is settleable and only the price is dark; via `forceClose` it rests stopped.
     function _darkAtExpiry(uint256 how, bool viaFinalize) internal {
+        _darkAtExpiryIn(id, how, viaFinalize);
+    }
+
+    /// @dev `_darkAtExpiry` in market `mid`.
+    function _darkAtExpiryIn(bytes32 mid, uint256 how, bool viaFinalize) internal {
         _healthyRecord();
-        uint256 loanId = _openAt(id, 6500);
+        uint256 loanId = _openAt(mid, 6500);
         _warpBy(STEP);
         _printBps(viaFinalize ? 6400 : 7000);
         if (how == 0) rec.setMinPrice(0);
@@ -195,7 +201,7 @@ contract AceBandOnTakeAtRecordTest is FairnessHarness {
         _settleDoor(loanId, viaFinalize);
         _warpTo(x + GRACE);
         _settleDoor(loanId, viaFinalize);
-        assertEq(read.invPotOf(id, loanId), _need(D), "past the grace a dark record settles at the need");
+        assertEq(read.invPotOf(mid, loanId), _need(D), "past the grace a dark record settles at the need");
         _assertNoShort(loanId);
     }
 
@@ -352,20 +358,22 @@ contract AceBandOnTakeAtRecordTest is FairnessHarness {
         assertTrue(lens.deleverageEligible(loanId), "inside the budget it is eligible again, as the crank sells");
     }
 
-    /// @notice A vault's batch end skips a band-on loan whose record is dark, and ends the rest: one dark loan cannot hold the batch for the grace.
-    function test_AVaultBatch_SkipsADarkBandOnLoan_AndEndsTheOthers() public {
-        uint256 a = _openAt(bandOff, 6500);
+    /// @notice A vault's batch end skips every recorded loan whose record is dark, band on or off, and ends the rest: none holds the batch for the grace.
+    function test_AVaultBatch_SkipsEveryDarkRecordedLoan_AndEndsTheOthers() public {
+        uint256 a = _openAt(recordless, 6500);
         uint256 b = _openAt(id, 6500);
         uint256 c = _openAt(bandOff, 6500);
+        uint256 d = _openAt(recordless, 6500);
         _warpBy(STEP);
         _printBps(7000);
         rec.setMinPrice(0);
         _warpAtLeastTo(read.loan(b).expiry);
-        uint256[] memory ids = new uint256[](3);
-        (ids[0], ids[1], ids[2]) = (a, b, c);
+        uint256[] memory ids = new uint256[](4);
+        (ids[0], ids[1], ids[2], ids[3]) = (a, b, c, d);
         new EndLoanBatch().endAll(address(ace), ids);
-        assertTrue(_closed(a) && _closed(c), "the two band-off loans ended");
+        assertTrue(_closed(a) && _closed(d), "the two recordless loans ended");
         assertFalse(_closed(b), "the dark band-on loan was skipped, not ended and not reverted on");
+        assertFalse(_closed(c), "the dark band-off loan was skipped too");
     }
 
     /// @notice A caller whose limit cannot hand the record its whole budget is refused by name, never settled at the fallback.
@@ -474,36 +482,173 @@ contract AceBandOnTakeAtRecordTest is FairnessHarness {
         assertEq(RECORD_GAS_SHORT, RecordGasShort.selector, "the suite's hashed spelling matches");
     }
 
-    /* ================================ controls ================================ */
+    /* ================================ band off: the same rule ================================ */
 
-    /// @notice Band off, inside the term: #933's capped take, unchanged.
-    function test_Control_BandOff_InTerm_TakesTheCappedTake() public {
+    /// @notice Band off, a distressed low-trigger loan seized inside the term takes the debt at the record, as band on does.
+    function test_BandOff_InTermFinalize_TakesTheDebtAtTheRecord() public {
         uint256 loanId = _openAt(bandOff, 4500);
         _warpBy(STEP);
         _printBps(4400);
         uint256 lot = read.loan(loanId).collateralUnits;
         vm.prank(keeper);
         ace.finalize(loanId);
-        assertEq(read.invPotOf(bandOff, loanId), _cappedTake(lot, D), "band off, the in-term take is the capped claim at the trigger");
+        uint256 take = _atRecord(D, 4400);
+        assertEq(read.invPotOf(bandOff, loanId), take, "band off, an in-term seizure takes the debt at the record");
+        assertEq(read.unitsOwedOf(loanId, borrower), lot - _sliver(D) - take, "the borrower keeps the lot less the sliver and the take");
+        _assertNoShort(loanId);
     }
 
-    /// @notice Band off, at expiry: the need, unchanged, whatever the record reads.
-    function test_Control_BandOff_AtExpiry_TakesTheNeed() public {
+    /// @notice Band off, a loan reaching expiry with the record under the price settles at the record, not at the need.
+    function test_BandOff_ForceCloseUnderThePrice_TakesTheDebtAtTheRecord() public {
         uint256 loanId = _openAt(bandOff, 6500);
         _warpBy(STEP);
         _printBps(7000);
         _warpAtLeastTo(read.loan(loanId).expiry);
         _forceCloseAt(loanId);
-        assertEq(read.invPotOf(bandOff, loanId), _need(D), "band off, the expiry take is the need");
+        assertGt(_atRecord(D, 7000), _need(D), "PREMISE: under the price the debt at the record exceeds the need");
+        assertEq(read.invPotOf(bandOff, loanId), _atRecord(D, 7000), "band off, the expiry take is the debt at the record");
+        _assertNoShort(loanId);
     }
 
-    /// @notice Band off, a dark record at expiry: settles at once at the need, as before.
-    function test_Control_BandOff_DarkAtExpiry_SettlesAtOnce() public {
+    /// @notice CONTROL: band off, a record over the price at expiry takes the need.
+    function test_Control_BandOff_RecordAboveThePrice_AtExpiry_TakesTheNeed() public {
         uint256 loanId = _openAt(bandOff, 6500);
-        rec.setSick(true);
+        _warpBy(STEP);
+        _printBps(11000);
         _warpAtLeastTo(read.loan(loanId).expiry);
         _forceCloseAt(loanId);
-        assertEq(read.invPotOf(bandOff, loanId), _need(D), "band off, a dark record still settles at the need");
+        assertEq(read.invPotOf(bandOff, loanId), _need(D), "band off, a record over the price takes the need");
+    }
+
+    /// @notice Band off, every way a record goes dark at expiry: both doors refuse for the grace, then the loan settles at the need.
+    function test_BandOff_DarkRecordAtExpiry_RefusesForTheGraceThenTakesTheNeed() public {
+        for (uint256 how; how < 5; ++how) {
+            _darkAtExpiryIn(bandOff, how, false);
+            _darkAtExpiryIn(bandOff, how, true);
+        }
+    }
+
+    /// @notice Band off, a record that keeps proving distress while its price is dark refuses the in-term seizure: darkness moves no value.
+    function test_BandOff_DarkRecordInsideTheTerm_FinalizeRefusesRatherThanTakeAnotherPrice() public {
+        uint256 loanId = _openAt(bandOff, 6500);
+        _warpBy(STEP);
+        _printBps(6400);
+        rec.setMinPrice(0);
+        vm.prank(keeper);
+        vm.expectRevert(NoRecordPrice.selector);
+        ace.finalize(loanId);
+        rec.setMinPrice(_pxOf(6400));
+        vm.prank(keeper);
+        ace.finalize(loanId);
+        assertEq(read.invPotOf(bandOff, loanId), _atRecord(D, 6400), "once it prices, the seizure takes the debt at the record");
+    }
+
+    /// @notice Band off, a starved `finalize` refuses `RecordGasShort`, and with gas it seizes at the record.
+    function test_BandOff_AStarvedFinalize_RevertsRecordGasShort() public {
+        uint256 loanId = _openAt(bandOff, 6500);
+        _warpBy(STEP);
+        _printBps(6400);
+        vm.prank(keeper);
+        vm.expectRevert(RECORD_GAS_SHORT);
+        ace.finalize{gas: 200_000}(loanId);
+        vm.prank(keeper);
+        ace.finalize(loanId);
+        assertEq(read.invPotOf(bandOff, loanId), _atRecord(D, 6400), "with gas enough the seizure takes the debt at the record");
+    }
+
+    /// @notice Band off, past the grace: a caller who cannot hand the record its budget is refused by name, never settled at the need.
+    function test_BandOff_AStarvedCaller_PastTheGrace_RevertsRecordGasShortRatherThanTakeTheNeed() public {
+        uint256 loanId = _openAt(bandOff, 6500);
+        _warpBy(STEP);
+        _printBps(7000);
+        _warpTo(read.loan(loanId).expiry + GRACE);
+        vm.prank(keeper);
+        vm.expectRevert(RECORD_GAS_SHORT);
+        ace.forceClose{gas: 200_000}(loanId);
+        _forceCloseAt(loanId);
+        assertEq(read.invPotOf(bandOff, loanId), _atRecord(D, 7000), "with gas enough the live record prices the take");
+    }
+
+    /// @notice Band off, THE FLOOR, EXACTLY, at both doors: one gas under refuses `RecordGasShort`; at it the record gets its whole budget.
+    function test_BandOff_TheRecordFloor_IsExact_AtBothDoors() public {
+        uint256 loanId = _openAt(bandOff, 6500);
+        _warpBy(STEP);
+        _printBps(6400);
+        _warpAtLeastTo(read.loan(loanId).expiry);
+        _assertTheFloorHandsOverTheBudget(abi.encodeCall(ace.forceClose, (loanId)), "band off forceClose");
+        _assertTheFloorHandsOverTheBudget(abi.encodeCall(ace.finalize, (loanId)), "band off finalize");
+    }
+
+    /// @notice Band off, the lens reads the door as the hub does: `settleable` is false while the price is dark inside the grace, true past it.
+    function test_Lens_Settleable_BandOff_HonoursTheDarkPrice() public {
+        AceLens lens = new AceLens(address(ace));
+        uint256 loanId = _openAt(bandOff, 6500);
+        _warpBy(STEP);
+        _printBps(6400);
+        assertTrue(lens.settleable(loanId), "PREMISE: distressed with a live price, settleable");
+        rec.setMinPrice(0);
+        assertFalse(lens.settleable(loanId), "inside the term a dark price refuses finalize, so not settleable");
+        _warpTo(read.loan(loanId).expiry + GRACE - 1);
+        assertFalse(lens.settleable(loanId), "inside the grace still not");
+        _warpTo(read.loan(loanId).expiry + GRACE);
+        assertTrue(lens.settleable(loanId), "past the grace finalize takes the need, so settleable");
+        vm.prank(keeper);
+        ace.finalize(loanId);
+        assertEq(read.invPotOf(bandOff, loanId), _need(D), "and it does");
+    }
+
+    /// forge-config: default.fuzz.runs = 64
+    /// @notice Band off, inside the term the take is the debt at the record plus at most one ceil atom, under the withdraw line at that record.
+    function testFuzz_BandOff_InTerm_TheTakeIsTheDebtAtTheRecordAndUnderTheLineThere(uint256 thetaBps, uint256 printBps) public {
+        thetaBps = bound(thetaBps, 3000, 9000);
+        printBps = bound(printBps, 500, thetaBps - 1);
+        uint256 loanId = _openAt(bandOff, thetaBps);
+        _warpBy(STEP);
+        _printBps(printBps);
+        uint256 lot = read.loan(loanId).collateralUnits;
+        vm.prank(keeper);
+        ace.finalize(loanId);
+        uint256 pot = read.invPotOf(bandOff, loanId);
+        uint256 ps = _pxOf(printBps);
+        uint256 room = lot - _sliver(D);
+        if (_atRecord(D, printBps) <= room) {
+            assertLe(pot, FullMath.mulDiv(D, S, ps) + 1, "the take is the debt at the record plus at most one atom");
+            assertGe(FullMath.mulDiv(pot, ps, S), D, "and it is worth the debt at the record");
+            assertLt(FullMath.mulDiv(pot - 1, ps, S), D, "and one unit fewer is not: the take is the least that is");
+        } else {
+            assertEq(pot, room, "past the lot the take is the lot less the sliver");
+        }
+        assertLt(pot, _lineAt(D, ps), "the take sits under the withdraw line at the record");
+        _assertNoShort(loanId);
+    }
+
+    /// forge-config: default.fuzz.runs = 128
+    /// @notice THE NEED ARM IS REACHED ONLY PAST THE GRACE: a recorded loan, band on or off, at any instant and either door, settles at a live record.
+    /// @notice A dark record lands no settlement until `SETTLE_DARK_GRACE` past expiry, and from then it takes the need.
+    function testFuzz_Recorded_TheNeedArmIsReachedOnlyPastTheGrace(bool bandOn, bool viaFinalize, bool dark, uint256 printBps, uint256 at) public {
+        bytes32 mid = bandOn ? id : bandOff;
+        uint256 loanId = _openAt(mid, 6500);
+        uint256 x = read.loan(loanId).expiry;
+        printBps = viaFinalize ? bound(printBps, 500, 6400) : bound(printBps, 500, 15000);
+        _warpTo(bound(at, _now() + STEP, x + 2 * GRACE));
+        _printBps(printBps);
+        if (dark) rec.setMinPrice(0);
+        uint256 room = read.loan(loanId).collateralUnits - _sliver(D);
+        vm.prank(keeper);
+        (bool ok, bytes memory why) = address(ace).call(viaFinalize ? abi.encodeCall(ace.finalize, (loanId)) : abi.encodeCall(ace.forceClose, (loanId)));
+        if (!viaFinalize && _now() < x) {
+            assertEq(bytes4(why), NotExpired.selector, "forceClose before expiry refuses NotExpired");
+            return;
+        }
+        if (dark && _now() < x + GRACE) {
+            assertFalse(ok, "a dark record lands no settlement before the grace has run");
+            assertEq(bytes4(why), NoRecordPrice.selector, "and refuses NoRecordPrice");
+            return;
+        }
+        assertTrue(ok, "a live record, or a dark one past the grace, settles");
+        uint256 atRecord = _atRecord(D, printBps) > _need(D) ? _atRecord(D, printBps) : _need(D);
+        uint256 take = dark ? _need(D) : atRecord;
+        assertEq(read.invPotOf(mid, loanId), take < room ? take : room, "the take is the debt at a live record, and the need only past the grace");
     }
 
     /// @notice Recordless, at expiry: the coverage line, unchanged.

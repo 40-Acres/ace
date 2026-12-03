@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# certora-munge-vault.sh -- build the AceVault copy the prover can load: the fourteen forwarded verbs as typed internal calls.
+# certora-munge-vault.sh -- build the AceVault copy the prover can load: the fifteen forwarded verbs as typed internal calls.
 #
 #   scripts/certora-munge-vault.sh [out]   regenerate verify/certora/munged-vault/ (or `out`, another verify/certora/munged-vault*
 #                                          dir) from src; scripts/certora-run.sh calls this itself whenever a conf
@@ -7,16 +7,16 @@
 #   scripts/certora-munge-vault.sh verify/certora/munged-vault-pin-drawMoreFor
 #                                          the same copy with the forward pinned to one verb (item 5 below)
 #
-# WHY. AceVault forwards fourteen verbs' calldata verbatim into AceVaultCaps, AceVaultInKind and AceVaultFlows by
+# WHY. AceVault forwards fifteen verbs' calldata verbatim into AceVaultCaps, AceVaultInKind and AceVaultFlows by
 # DELEGATECALL, with a fixed five-word suffix of its own figures appended (AceVaultTail). The prover cannot load that: its
 # inliner needs a delegatecall into a static-argument library function to carry exactly the ABI-sized calldata, and the
 # suffix makes it longer. So IN A COPY the forward becomes a typed internal call, as scripts/certora-munge.sh does for the
 # hub's libraries. The user ruled this the fallback on 2026-11-06 (the design record
 #); S3 added the door-mode verbs and `extendFor`, S6 `refinanceFor` and the fifth word;
-# the top-up door added `drawMoreFor`.
+# the top-up door added `drawMoreFor`; the guardian's `exemptDeadPots` moved into AceVaultFlows to free the vault's bytes.
 #
 # WHAT THE COPY CHANGES, AND NOTHING ELSE:
-#   1. the fourteen forwarded library functions go `external` -> `internal`, and the array parameters `calldata` ->
+#   1. the fifteen forwarded library functions go `external` -> `internal`, and the array parameters `calldata` ->
 #      `memory` (the in-kind collect's, the door collect's and the claim's: three); `extendFor`'s two `bytes calldata`
 #      and `refinanceFor`'s and `drawMoreFor`'s one each stay calldata, and the dispatch hands them slices of msg.data,
 #      since `Permits.pull` and the product's `beforeLend`/`afterLend` legs take calldata;
@@ -49,7 +49,7 @@
 #   - gas differs, and the prover already treats gasleft() as arbitrary, so that only adds behaviours.
 # THE ONE THING THE COPY CANNOT MODEL is a caller's own forged trailing bytes: they never reach a library here, so the claim
 # that a library reads only the vault's suffix belongs to the deployed code, and its forge tests carry it (AceVaultForwardTail
-# T1, with T2 and T3 beside it), not the prover. A fifteenth forwarded verb voids the dispatch's coverage: add it here.
+# T1, with T2 and T3 beside it), not the prover. A sixteenth forwarded verb voids the dispatch's coverage: add it here.
 #
 # THE TRANSFORM REFUSES TO PASS A MISS. Every rewrite is a whole-line literal swap that must match its line EXACTLY ONCE,
 # the copy must differ from src by exactly the expected number of lines, and its AceVault must make no DELEGATECALL.
@@ -108,6 +108,8 @@ swap "$CUR/libraries/AceVaultFlows.sol" "${I}function returnProceeds(address col
 swap "$CUR/libraries/AceVaultFlows.sol" "${I}function submitWriteOff(address collateral) external {" "${I}function submitWriteOff(address collateral) internal {"
 swap "$CUR/libraries/AceVaultFlows.sol" "${I}function acceptWriteOff(address collateral) external {" "${I}function acceptWriteOff(address collateral) internal {"
 swap "$CUR/libraries/AceVaultFlows.sol" "${I}function revokeWriteOff(address collateral) external {" "${I}function revokeWriteOff(address collateral) internal {"
+swap "$CUR/libraries/AceVaultFlows.sol" "${I}function exemptDeadPots(uint256 expectedSettled) external {" \
+  "${I}function exemptDeadPots(uint256 expectedSettled) internal {"
 swap "$CUR/libraries/AceVaultFlows.sol" \
   "${I}function extendFor(uint256 loanId, uint256 maxFee, uint256 minBufferWad, bytes calldata data, bytes calldata permit2) external returns (uint256 fee) {" \
   "${I}function extendFor(uint256 loanId, uint256 maxFee, uint256 minBufferWad, bytes calldata data, bytes calldata permit2) internal returns (uint256 fee) {"
@@ -129,7 +131,7 @@ cp "$TEMPLATE" "$CUR/AceVaultMunged.sol"
 
 # 5. A PINNED copy (`out` named verify/certora/munged-vault-pin-<verb>) forwards that one verb and refuses every other
 # selector. The dispatch otherwise reads msg.sig, which the prover does not fold, so each forwarded verb's program carries
-# all thirteen bodies, and the heavy scenes exhaust the heap on it. For a rule that calls only the pinned verb, msg.sig is
+# all fourteen bodies, and the heavy scenes exhaust the heap on it. For a rule that calls only the pinned verb, msg.sig is
 # that verb's selector, so the pinned copy runs exactly the branch the full copy would. Every other forwarded verb reverts
 # in it, so a rule over another forwarded verb, or a parametric rule over all of them, must use the full copy.
 PIN="$(basename "$OUT")"
@@ -152,7 +154,8 @@ if [ -n "$PIN" ]; then
     submitWriteOff) SEL=SUBMIT_WRITE_OFF ;;
     acceptWriteOff) SEL=ACCEPT_WRITE_OFF ;;
     revokeWriteOff) SEL=REVOKE_WRITE_OFF ;;
-    *) echo "certora-munge-vault: no pin for '$PIN' -- refusing (one of the thirteen forwarded verbs, by name)." >&2; exit 1 ;;
+    exemptDeadPots) SEL=EXEMPT_DEAD_POTS ;;
+    *) echo "certora-munge-vault: no pin for '$PIN' -- refusing (one of the fourteen forwarded verbs, by name)." >&2; exit 1 ;;
   esac
   swap "$CUR/AceVaultMunged.sol" "${I}${I}bytes4 s = msg.sig;" \
     "${I}${I}if (msg.sig != $SEL) revert NoForward();"$'\n'"${I}${I}bytes4 s = $SEL; // PINNED by scripts/certora-munge-vault.sh"
@@ -175,9 +178,9 @@ CUT=13 # the view's NatSpec line and its eleven-line body, plus the forward line
 cut="$(diff "$ROOT/src/vault/AceVault.sol" "$CUR/AceVault.sol" | grep -c '^<' || true)"
 [ "$cut" -eq "$CUT" ] || { echo "certora-munge-vault: $cut AceVault lines removed but $CUT were expected -- refusing." >&2; exit 1; }
 
-# twenty-nine lines differ: fourteen forwarded signatures, the tail read and its twelve readers' mutability, the forward,
+# thirty lines differ: fifteen forwarded signatures, the tail read and its twelve readers' mutability, the forward,
 # one added import
-EXPECTED=29
+EXPECTED=30
 changed=0
 for f in libraries/AceVaultCaps libraries/AceVaultInKind libraries/AceVaultFlows libraries/AceVaultTail AceVault; do
   n="$(diff "$ROOT/src/vault/$f.sol" "$CUR/$f.sol" | grep -c '^>' || true)"

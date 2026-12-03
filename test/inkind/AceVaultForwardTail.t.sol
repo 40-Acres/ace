@@ -297,6 +297,22 @@ contract AceVaultForwardTailTest is InKindRig, TailLayoutCheck {
         }
     }
 
+    /// @notice T2: the forwarded guardian exemption refuses a direct call by the library's own guard, with or without trailing words.
+    /// @dev The forged words name the stranger as guardian, so only the library's call protection stands between it and the write.
+    function test_T2_aDirectCallToTheForwardedExemptionReverts() public {
+        address flows = address(AceVaultFlows);
+        assertGt(flows.code.length, 0, "premise: the flows library is deployed");
+        bytes memory cd = abi.encodeWithSignature("exemptDeadPots(uint256)", uint256(0));
+        vm.prank(stranger);
+        (bool ok, bytes memory ret) = flows.call(cd);
+        assertFalse(ok, "a direct call ran the exemption");
+        assertEq(ret.length, 0, "a direct call was refused by a named check, not the library's guard");
+        vm.prank(stranger);
+        (ok, ret) = flows.call(abi.encodePacked(cd, _forged()));
+        assertFalse(ok, "a direct call with trailing words ran the exemption");
+        assertEq(ret.length, 0, "a direct call with trailing words was refused by a named check, not the library's guard");
+    }
+
     /// @dev Write a door's ledger into the flows library's own storage: tokA open, valued, and its write-off due since the first second.
     function _seedTheFlowsLibrary(address lib) internal {
         bytes32 key = keccak256(abi.encode(address(tokA), uint256(AceVaultFlows.ROOT) + 9));

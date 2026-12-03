@@ -374,12 +374,14 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
         handler.donateOneShare(14878);
         handler.openLoan(52991583110672603126786417656960885773585816875878);
         handler.windDown();
-        handler.sellInventory(75319063694241198245288321540717660971577584, type(uint256).max - 1);
+        handler.sellInventory(75319063694241198245288321540717660971577584, 100e6);
         handler.warpLong(4042713946144065);
         handler.sellInventory(25327415541225248909101344276225252288135082947512933281690271304527044739233, 2479599055399253);
 
         address cur = vault.CURATOR();
-        (uint256 gross0, uint256 supply0, uint256 pile, uint256 bal) = (vault.grossNav(), vault.totalSupply(), vault.unvested(), vault.balanceOf(cur));
+        (uint256 gross0, uint256 quote, uint256 pile, uint256 bal) =
+            (vault.grossNav(), vault.totalSupply() + 1e6 + vault.pendingFeeShares(), vault.unvested(), vault.balanceOf(cur)); // the supply the exit prices over
+        uint256 nav0 = vault.totalAssets(); // the NAV the exit pays at, the pile excluded
         assertGt(pile, 0, "PREMISE: the second sale's gain still vests");
         assertGt(bal, 0, "PREMISE: the curator's fee shares are the last free holding");
         assertEq(vault.maxRedeem(cur), 0, "maxRedeem offers the last free holder nothing while a gain vests");
@@ -393,11 +395,11 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
         assertGt(vault.balanceOf(cur), 0, "the curator kept shares");
         assertEq(vault.convertToAssets(vault.balanceOf(cur)), 0, "worth nothing");
 
-        uint256 dead = 1e6 + handler.donatedShares() + vault.SEED_SHARES(); // the virtual offset's, the donations' and the seed's shares
-        uint256 deadSlice = Math.mulDiv(gross0, dead, supply0 + 1e6, Math.Rounding.Ceil);
-        uint256 slice = Math.mulDiv(pile, bal, supply0 + 1e6, Math.Rounding.Ceil);
+        uint256 burned = bal - vault.balanceOf(cur);
+        uint256 whole = Math.mulDiv(burned, gross0 + 1, quote); // the vault's floored conversion over gross: the exiter's worth, the pile counted
+        uint256 slice = whole - Math.mulDiv(burned, nav0 + 1, quote); // less the same conversion over NAV, which the redeem paid
         assertGt(slice, 0, "PREMISE: the exiter held a slice of the pile");
-        assertEq(vault.grossNav() - deadSlice, slice, "it left past the dead slice exactly the exiter's own slice of the pile");
+        assertEq(vault.grossNav() - (gross0 - whole), slice, "it left past the stayers' worth exactly the exiter's own slice of the pile");
         invariant_vaultAll();
     }
 
@@ -420,7 +422,8 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
         handler.requestFee();
         handler.donateAssets(73599084466450974686191727744698054030672222473770912);
         address cur = vault.CURATOR();
-        (uint256 gross0, uint256 supply0, uint256 burned) = (vault.grossNav(), vault.totalSupply(), vault.maxClaim(cur));
+        (uint256 gross0, uint256 nav0, uint256 quote, uint256 burned) =
+            (vault.grossNav(), vault.totalAssets(), vault.totalSupply() + 1e6 + vault.pendingFeeShares(), vault.maxClaim(cur)); // what the claim prices over
         assertGt(burned, 0, "PREMISE: the curator's fee shares are requested and claimable");
         uint256 dustOuts = handler.dustLastOuts();
 
@@ -430,11 +433,10 @@ contract CuratorVaultInvariantsTest is StdInvariant, Test {
         uint256 pile = vault.unvested();
         assertGt(pile, 0, "PREMISE: the donation's gain vests past the claim");
 
-        uint256 dead = 1e6 + handler.donatedShares() + vault.SEED_SHARES(); // the virtual offset's, the donations' and the seed's shares
-        uint256 deadSlice = Math.mulDiv(gross0, dead, supply0 + 1e6, Math.Rounding.Ceil);
-        uint256 slice = Math.mulDiv(pile, burned, supply0 + 1e6, Math.Rounding.Ceil);
+        uint256 whole = Math.mulDiv(burned, gross0 + 1, quote); // the vault's floored conversion over gross: the claimer's worth, the pile counted
+        uint256 slice = whole - Math.mulDiv(burned, nav0 + 1, quote); // less the same conversion over NAV, which the unreleased claim paid
         assertGt(slice, 0, "PREMISE: the claimer held a slice of the pile");
-        assertEq(vault.grossNav() - deadSlice, slice, "it left past the dead slice exactly the claimer's own slice of the pile");
+        assertEq(vault.grossNav() - (gross0 - whole), slice, "it left past the stayers' worth exactly the claimer's own slice of the pile");
         invariant_vaultAll();
     }
 

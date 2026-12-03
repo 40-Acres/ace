@@ -42,8 +42,8 @@ library Settlement {
     /* ====== 1. SETTLE: the terminal crank ====== */
 
     /// @notice Settle a loan whose distress has persisted for the full settle window. Final.
-    /// @notice Band off, inside the term the take is the claim at the trigger, `lot / k`, capped at the coverage line; from expiry the need.
-    /// @notice Band on, the claim at the record's `minPrice`, the price the crank sells at; a dark price refuses, as `_takePrice` names it.
+    /// @notice The take is the claim at the record's `minPrice`, never under the need, band on or off: the debt's worth at the settle print.
+    /// @notice A dark price refuses, as `_takePrice` names it, so inside the term a seizure waits for the record to price.
     /// @dev The ONLY precondition is the derived one: a recovery print makes this revert, no verb.
     /// @dev POLICY-BLIND, deliberately: persistent distress is what the lenders' settlement right is for.
     function finalize(LoanBook storage B, Market storage M, Cfg memory c, uint256 id) public {
@@ -62,10 +62,10 @@ library Settlement {
 
     /// @notice Settle an expired loan by claim conversion; equity above what the market takes is CREDITED to the borrower. Final.
     /// @notice A RECORDLESS market takes the whole coverage line rather than the claims' need, so its borrower may keep nothing.
-    /// @notice A BAND-ON market takes the claim at the record's `minPrice`, never under the need; band off, the need.
+    /// @notice A RECORDED market takes the claim at the record's `minPrice`, never under the need: the caller picks the instant, so the print.
     /// @notice THE one settle verb at tenor, from the expiry second; it extends nothing, and from that second no extension or refinance lands.
-    /// @dev MUST EXECUTE, band on from `SETTLE_DARK_GRACE` past expiry: until then a dark record refuses, after it the need is taken.
-    /// @dev It asks no roll policy; band off it calls no record and reads only whether one is WIRED, which widens the bound.
+    /// @dev MUST EXECUTE from `SETTLE_DARK_GRACE` past expiry: until then a dark record refuses, after it the need is taken.
+    /// @dev It asks no roll policy; a recordless market calls no record and reads only that none is WIRED, which widens the bound.
     /// @dev Its external calls are that capped price read and `retireCustody`, a storage hop; else only the caller's limit, a bad id or the guard stop it.
     function forceClose(LoanBook storage B, Market storage M, Cfg memory c, uint256 id) public {
         Loan storage L = B.loans[id];
@@ -79,13 +79,13 @@ library Settlement {
         emit ForceClosed(id, left, bad, msg.sender);
     }
 
-    /// @dev A band-on market's settlement price: the record's `minPrice`, read ONCE under the policy budget, before any effect.
-    /// @dev Zero, with no read, band off, recordless or with no live claim: there the take reads only the class and the clock.
+    /// @dev A recorded market's settlement price: the record's `minPrice`, read ONCE under the policy budget, before any effect.
+    /// @dev Zero, with no read, recordless or with no live claim: there the take reads only the class.
     /// @dev The read is `Borrower.cappedPrice`, the crank's own, so a record the crank can price settlement can price, and one it cannot, neither can.
     /// @dev A dark read refuses until `SETTLE_DARK_GRACE` past expiry, then reads zero: `NoRecordPrice` if it answered zero, else `RecordUnreadable`.
     /// @dev So darkness closes the door and moves no value: inside the term the seizure waits, from expiry it waits out the grace and takes the need.
     function _takePrice(Market storage M, Cfg memory c, uint256 id, uint64 expiry) private view returns (uint256 ps) {
-        if (c.p.deleverageBandBps == 0 || c.p.record == address(0) || M.claim[id] == 0) return 0;
+        if (c.p.record == address(0) || M.claim[id] == 0) return 0;
         (bool answered, uint256 word) = Borrower.cappedPrice(c);
         if (answered && word != 0) return word;
         if (block.timestamp >= uint256(expiry) + Constants.SETTLE_DARK_GRACE) return 0;
@@ -125,7 +125,7 @@ library Settlement {
         uint256 sliver = LoanAccounting.sliverUnits(B, M, c, id, units);
         if (sliver > 0) LoanAccounting.creditUnits(B, id, msg.sender, sliver);
         uint256 need = LoanAccounting.collateralNeeded(M, c, id);
-        uint256 toMarket = Math.min(_marketBound(B, M, c, id, need, units, ps), units - sliver); // the bound reads the whole lot, as the trigger did
+        uint256 toMarket = Math.min(_marketBound(B, M, c, id, need, ps), units - sliver);
         units -= sliver;
         uint256 toClaims = Math.min(toMarket, need);
         LoanAccounting.creditUnits(B, id, borrower, units - toMarket);
@@ -198,37 +198,24 @@ library Settlement {
         }
     }
 
-    /// @dev The market's take, before the caller caps it at the post-sliver lot; `ps` zero: recordless, the coverage line; recorded from expiry, the need.
-    /// @dev `ps` zero, recorded inside the term, `ceil(lot / k)` capped at that line: the claim at the trigger while `triggerPrice` stays `k * debt / lot`.
-    /// @dev BAND ON with a live price `ps`, at either door and any instant: `ceil(claim / ps)`, never under the need, the price the crank sells at.
+    /// @dev The market's take, before the caller caps it at the post-sliver lot.
+    /// @dev With a live price `ps`, at either door and any instant: `ceil(claim / ps)`, never under the need, the price a band-on crank sells at.
     /// @dev That take is the debt's worth at `ps` plus one ceil atom, and under the withdraw line there; what passes the need is surplus, never reserved.
     /// @dev A `ps` so low the claim at it passes a word takes everything, which the caller caps at the lot: the ceil itself never reverts.
-    /// @dev `lot` is the pledge BEFORE the sliver, the units the trigger was priced on.
-    /// @dev Keyed on the clock, never the door: from expiry `finalize` and `forceClose` are both open and must give one take.
-    /// @dev BAND OFF, CLASS, NEVER LIVENESS: it turns on whether a record was ever WIRED and on the loan's own expiry, never on what the record says.
-    /// @dev A recordless loan reaches this bound only by its tenor running out: `finalize` refuses `NoRecord` there.
-    /// @dev Some classes keep answering the below-question through silence, so title can still move band off; band on, the dark price refuses it.
-    /// @dev Priced BEFORE `_finalizeLoanFor`, which deletes the funding floor this reads.
+    /// @dev `ps` zero on a recorded loan: the need, reached only from `SETTLE_DARK_GRACE` past expiry on a dark record, so settlement always executes.
+    /// @dev `ps` zero on a recordless loan: the coverage line, reached only by its tenor running out, since `finalize` refuses `NoRecord` there.
+    /// @dev Priced BEFORE `_finalizeLoanFor`, which deletes the funding floor the line reads.
     /// @dev A loan with no live claim takes nothing: there is nothing a forfeit could be spread over.
-    /// @dev Band off the need floor is belt-and-braces: every verb holds the line at or above the need, and the trigger at or under the price.
-    function _marketBound(LoanBook storage B, Market storage M, Cfg memory c, uint256 id, uint256 need, uint256 lot, uint256 ps)
-        private
-        view
-        returns (uint256)
-    {
+    /// @dev Recordless, the need floor is belt-and-braces: every verb holds the line at or above the need.
+    function _marketBound(LoanBook storage B, Market storage M, Cfg memory c, uint256 id, uint256 need, uint256 ps) private view returns (uint256) {
         if (need == 0) return 0;
         if (ps != 0) {
             uint256 claim = M.claim[id];
             if (ps <= FullMath.mulDiv(claim, c.unitScale, type(uint256).max)) return type(uint256).max;
             return Math.max(FullMath.mulDivRoundingUp(claim, c.unitScale, ps), need);
         }
-        Loan storage L = B.loans[id];
-        uint256 bound;
-        if (c.p.record == address(0) || block.timestamp < L.expiry) {
-            bound = Borrower.coverageLine(c, L.debt, LoanAccounting.fundingFloor(M, c, id));
-            if (c.p.record != address(0)) bound = Math.min(bound, FullMath.mulDivRoundingUp(lot, 1e18, c.p.minCoverageWad));
-        }
-        return Math.max(bound, need);
+        if (c.p.record != address(0)) return need;
+        return Math.max(Borrower.coverageLine(c, B.loans[id].debt, LoanAccounting.fundingFloor(M, c, id)), need);
     }
 
     /// @dev The forfeited coverage: what the market's bound takes above the claim's need, WHOLE, into the pot.

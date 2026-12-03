@@ -58,12 +58,9 @@ library InKindVaults {
     uint192 internal constant UNCAPPED = type(uint192).max;
     string internal constant TERMS_ARTIFACT = "InKindTerms.sol:InKindTerms";
 
-    /// @notice The product config of an in-kind vault naming `terms`: no door, drainable, the pair's timelock and rail.
+    /// @notice The product config of an in-kind vault naming `terms`: drainable, the pair's timelock and rail; the terms declare in kind.
     function product(address terms, InKindConfig memory ik) internal pure returns (ProductConfig memory) {
-        return
-            ProductConfig({
-                terms: terms, door: address(0), inKind: true, drainable: true, capTimelock: ik.timelock, minTenor: ik.minTenor, maxTenor: ik.maxTenor
-            });
+        return ProductConfig({terms: terms, drainable: true, capTimelock: ik.timelock, minTenor: ik.minTenor, maxTenor: ik.maxTenor});
     }
 
     /// @notice The terms' config for a vault at `vault` in `asset`, carrying the pair's rail.

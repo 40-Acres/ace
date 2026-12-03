@@ -141,7 +141,7 @@ contract AceHarness is Ace {
         return Storage.markets()[id].p.deleverageBandBps;
     }
 
-    /// @notice How long past expiry a band-on market's dark record holds the settle doors.
+    /// @notice How long past expiry a recorded market's dark record holds the settle doors.
     function settleDarkGrace() external pure returns (uint256) {
         return Constants.SETTLE_DARK_GRACE;
     }

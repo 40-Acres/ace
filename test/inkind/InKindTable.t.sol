@@ -62,7 +62,7 @@ contract InKindTableTest is InKindRig {
         assertEq(_deploy(_cfg(0), ik, _listings()).CAP_TIMELOCK(), 14 days, "fourteen days admitted");
     }
 
-    /// @notice The rail's floor is at least a day, every vault's `MIN_TENOR_RAIL`, though the hub would take 10 s.
+    /// @notice The rail's floor is at least a day, the in-kind terms' own floor over the vault base's minute, though the hub would take 10 s.
     function testRevert_constructor_minTenorUnderADay() public {
         InKindConfig memory ik = _ik();
         ik.minTenor = 1 days - 1;

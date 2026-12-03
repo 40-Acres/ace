@@ -6,6 +6,7 @@ import {AceVault} from "../../src/vault/AceVault.sol";
 import {CapListing, ProductConfig} from "../../src/vault/libraries/AceVaultCaps.sol";
 import {AceVaultFlows} from "../../src/vault/libraries/AceVaultFlows.sol";
 import {IAceVaultDoor} from "../../src/interfaces/IAceVaultDoor.sol";
+import {VaultMode} from "../../src/interfaces/IVaultTerms.sol";
 import {AceVaultBaseRig} from "../curator/vault/AceVaultBaseRig.sol";
 import {MockTerms} from "../curator/vault/MockTerms.sol";
 import {InKindVaults} from "../utils/InKindVaults.sol";
@@ -282,9 +283,11 @@ contract AceVaultInKindModeTest is InKindRig {
 contract AceVaultInKindModeHubAskTest is AceVaultBaseRig {
     uint256 internal constant TRANSFER_PIN = 31_954; // the hub-ask transfer's measured cost before in-kind mode, plus 50, plus 66 for three getters
 
-    function _expectDeployRevert(ProductConfig memory pc, bytes4 sel) internal {
+    /// @dev Expect the deploy on `pc` to refuse `sel`, its MockTerms answering `door` and `flags` as the vault's mode.
+    function _expectDeployRevert(ProductConfig memory pc, address door, uint256 flags, bytes4 sel) internal {
         address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
         MockTerms t = new MockTerms(predicted, address(ace));
+        t.setMode(door, flags);
         pc.terms = address(t);
         CapListing[] memory c = _listing(predicted, _caps(UNCAPPED, 0, UNCAPPED));
         VaultSeed.fund(_cfg(), predicted);
@@ -295,23 +298,20 @@ contract AceVaultInKindModeHubAskTest is AceVaultBaseRig {
     /// @notice In-kind mode deploys on a rail of thirty days and refuses one a second longer, though a year is hub-ask's ceiling.
     function test_inKindDeploysOnAThirtyDayRailAndRefusesPastIt() public {
         ProductConfig memory pc = _pc();
-        pc.inKind = true;
-        (AceVault v,) = _deploy(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED));
+        (AceVault v,) = _deployMode(_cfg(), pc, _caps(UNCAPPED, 0, UNCAPPED), address(0), VaultMode.IN_KIND);
         assertTrue(v.IN_KIND(), "in-kind mode deploys");
         assertEq(v.MAX_TENOR(), 30 days, "on a thirty-day rail");
         pc.maxTenor = 30 days + 1;
-        _expectDeployRevert(pc, AceVault.TenorRailOutOfBounds.selector);
+        _expectDeployRevert(pc, address(0), VaultMode.IN_KIND, AceVault.TenorRailOutOfBounds.selector);
         pc.maxTenor = 365 days;
-        _expectDeployRevert(pc, AceVault.TenorRailOutOfBounds.selector);
+        _expectDeployRevert(pc, address(0), VaultMode.IN_KIND, AceVault.TenorRailOutOfBounds.selector);
     }
 
     /// @notice An unbound door refuses `DoorNotBound`, alone or beside in-kind mode.
     function testRevert_anUnboundDoorRefusesDoorNotBoundAloneOrInKind() public {
         ProductConfig memory pc = _pc();
-        pc.door = stranger;
-        _expectDeployRevert(pc, IAceVaultDoor.DoorNotBound.selector);
-        pc.inKind = true;
-        _expectDeployRevert(pc, IAceVaultDoor.DoorNotBound.selector);
+        _expectDeployRevert(pc, stranger, 0, IAceVaultDoor.DoorNotBound.selector);
+        _expectDeployRevert(pc, stranger, VaultMode.IN_KIND, IAceVaultDoor.DoorNotBound.selector);
     }
 
     /// @notice A hub-ask vault's collect refuses `ModeUnbuilt` on an expired loan of its own.

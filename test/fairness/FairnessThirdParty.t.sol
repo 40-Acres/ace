@@ -13,7 +13,7 @@ import {OpenBounds} from "../../src/ace/hub/Types.sol";
 /// @notice Family F2, a third party's action never hurts the party it acts on: a stranger's repay or add, an extension by anyone, a crank, a buy.
 /// @notice An operator's top-up, and the draw cap that guards the lender's cash. Settlement by a stranger is family F4's caller-identity row.
 /// @dev #884 is fixed: a non-holder extends only at or above the price, out of the band and in the term's last quarter, so its property row runs.
-/// @dev The #933 seizure row clamps each trigger to `price / k`: past `k` coverage lines the in-term take is capped there, and that residual is ruled.
+/// @dev N1, the stop-loss residual: the recorded stranger rows run on held paths, par then one level, which never fall after the earlier close.
 contract FairnessThirdPartyTest is FairnessHarness {
     function _repayCase(uint256 i) internal pure returns (uint256 thetaBps, uint256 repayBps) {
         if (i == 0) return (9000, 2000);
@@ -22,11 +22,23 @@ contract FairnessThirdPartyTest is FairnessHarness {
         return (8000, 4000);
     }
 
+    /// @dev N1's held levels for a pair whose triggers are `hiBps` and `loBps`: between them, under both, and deep enough to short the lot.
+    function _heldLevel(uint256 j, uint256 hiBps, uint256 loBps) internal pure returns (uint256) {
+        if (j == 0) return (hiBps + loBps) / 2;
+        if (j == 1) return loBps - 500;
+        return 2000;
+    }
+
     function _strangerPair(Kind k, uint256 thetaBps, uint256 repayBps) internal returns (Outcome memory a, Outcome memory b) {
-        Run memory ra = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
-        Run memory rb = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
+        (a, b) = _strangerPairOn(k, thetaBps, repayBps, _glide(10000, 3000, GRID));
+    }
+
+    function _strangerPairOn(Kind k, uint256 thetaBps, uint256 repayBps, uint256[] memory path) internal returns (Outcome memory a, Outcome memory b) {
+        Run memory ra = _baseRun(k, thetaBps, path);
+        Run memory rb = _baseRun(k, thetaBps, path);
         (rb.act, rb.actAt, rb.actAmount) = (Act.StrangerRepay, 0, D * repayBps / 10000);
         (a, b) = _pairOf(ra, rb);
+        if (k == Kind.BandOff) assertTrue(_nonDecreasingAfterClose(path, a, b), "fixture: N1, the path never falls after the earlier close");
     }
 
     /// @dev A band-on loan at 65% of par, the print at 64%: distress for the baseline, which settles at book; `act` lands first in the other run.
@@ -39,20 +51,21 @@ contract FairnessThirdPartyTest is FairnessHarness {
 
     /* ================================ F2.1 a stranger's repay ================================ */
 
-    /// @notice F2.1: a stranger's partial repay never leaves the borrower worse off, band off or recordless.
+    /// @notice F2.1: a stranger's partial repay never leaves the borrower worse off: recordless, and band off on N1's held paths.
     function test_F2_1_StrangerRepay_BorrowerNeverWorse() public {
-        for (uint256 k; k < 2; ++k) {
-            Kind kind = k == 0 ? Kind.BandOff : Kind.Recordless;
-            for (uint256 i; i < 4; ++i) {
-                (uint256 theta, uint256 repay) = _repayCase(i);
-                (Outcome memory a, Outcome memory b) = _strangerPair(kind, theta, repay);
+        for (uint256 i; i < 4; ++i) {
+            (uint256 theta, uint256 repay) = _repayCase(i);
+            (Outcome memory a, Outcome memory b) = _strangerPair(Kind.Recordless, theta, repay);
+            assertGe(_wealth(b), _wealth(a), "F2.1: the stranger's recordless repay left the borrower worse off");
+            for (uint256 j; j < 3; ++j) {
+                (a, b) = _strangerPairOn(Kind.BandOff, theta, repay, _dropTo(_heldLevel(j, theta, theta * (10000 - repay) / 10000), 4));
                 assertGe(_wealth(b), _wealth(a), "F2.1: the stranger's repay left the borrower worse off");
             }
         }
     }
 
     /// forge-config: default.fuzz.runs = 64
-    /// @notice F2.1 band off, over any trigger, repay and two prints.
+    /// @notice F2.1 band off, over any trigger, repay and two prints, on N1's paths: none that falls after the earlier close.
     function testFuzz_F2_1_StrangerRepay_BandOff_BorrowerNeverWorse(uint256 thetaBps, uint256 repayBps, uint256 p1, uint256 p2) public {
         thetaBps = bound(thetaBps, 3000, 9500);
         repayBps = bound(repayBps, 100, 8000);
@@ -62,17 +75,20 @@ contract FairnessThirdPartyTest is FairnessHarness {
         Run memory rb = _baseRun(Kind.BandOff, thetaBps, path);
         (rb.act, rb.actAt, rb.actAmount) = (Act.StrangerRepay, 0, D * repayBps / 10000);
         (Outcome memory a, Outcome memory b) = _pairOf(ra, rb);
+        if (!_nonDecreasingAfterClose(path, a, b)) return;
         assertGe(_wealth(b), _wealth(a), "F2.1: the stranger's repay left the borrower worse off");
     }
 
-    /// @notice F2.1 at seizure: a stranger's repay never raises the selling lender's shortfall, triggers clamped to `max(trigger, price / k)`, the ruled cap.
+    /// @notice F2.1 at seizure: a stranger's repay never raises the selling lender's shortfall, on paths that never fall after the earlier close.
     function test_F2_1_StrangerRepay_Recorded_LenderShortfallAtSeizure() public {
-        if (!FIXED_933) return;
         for (uint256 i; i < 4; ++i) {
             (uint256 theta, uint256 repay) = _repayCase(i);
-            (Outcome memory a, Outcome memory b) = _strangerPair(Kind.BandOff, theta, repay);
-            uint256 tol = _gridTol(D, GRID, theta * (10000 - repay) / 10000);
-            assertLe(_clampedShortfall(b), _clampedShortfall(a) + tol, "F2.1: the stranger's repay left the selling lender shorter");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, theta, theta * (10000 - repay) / 10000);
+                (Outcome memory a, Outcome memory b) = _strangerPairOn(Kind.BandOff, theta, repay, _dropTo(level, 4));
+                assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle), "F2.1: the stranger's repay left the selling lender shorter");
+            }
         }
     }
 
@@ -85,7 +101,7 @@ contract FairnessThirdPartyTest is FairnessHarness {
         }
     }
 
-    /// @notice F2.1 band on: repaying its own distressed loan gains the lender nothing at the 65% fixture on the capped take; under ~0.55 P it does.
+    /// @notice F2.1 band on: repaying its own distressed loan gains the lender nothing at the 65% fixture, where settlement takes the debt at the record.
     function test_F2_1_LenderRepay_BandOn_LenderGainsNothing() public {
         if (!FIXED_933) return;
         for (uint256 i; i < 3; ++i) {
@@ -311,18 +327,26 @@ contract FairnessThirdPartyTest is FairnessHarness {
         return (7000, 10000);
     }
 
+    /// @dev Band off the path is N1's held drop, par then the level between the two triggers; recordless the declining glide.
     function _strangerAddRun(Kind k, uint256 thetaBps, uint256 addBps) internal view returns (Run memory r) {
-        r = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
+        r = _baseRun(k, thetaBps, _addPath(k, thetaBps, addBps));
         (r.act, r.actAt, r.actAmount) = (Act.StrangerAdd, 0, FullMath.mulDiv(_units(D, thetaBps), addBps, 10000));
     }
 
-    /// @notice F2.13: a stranger's add only ever benefits the holder: band off or recordless the borrower is never worse off, and the payer is owed nothing.
+    function _addPath(Kind k, uint256 thetaBps, uint256 addBps) internal pure returns (uint256[] memory) {
+        if (k != Kind.BandOff) return _glide(10000, 3000, GRID);
+        return _dropTo(_heldLevel(0, thetaBps, thetaBps * 10000 / (10000 + addBps)), 4);
+    }
+
+    /// @notice F2.13: a stranger's add only ever benefits the holder: band off (N1's held path) or recordless, and the payer is owed nothing.
     function test_F2_13_StrangerAdd_OnlyEverBenefitsTheHolder() public {
         for (uint256 k; k < 2; ++k) {
             Kind kind = k == 0 ? Kind.BandOff : Kind.Recordless;
             for (uint256 i; i < 3; ++i) {
                 (uint256 theta, uint256 add) = _addCase(i);
-                (Outcome memory a, Outcome memory b) = _pairOf(_baseRun(kind, theta, _glide(10000, 3000, GRID)), _strangerAddRun(kind, theta, add));
+                Run memory ra = _baseRun(kind, theta, _addPath(kind, theta, add));
+                (Outcome memory a, Outcome memory b) = _pairOf(ra, _strangerAddRun(kind, theta, add));
+                if (kind == Kind.BandOff) assertTrue(_nonDecreasingAfterClose(ra.path, a, b), "fixture: N1, the path never falls after the earlier close");
                 assertGt(_wealth(b), _wealth(a), "F2.13: the stranger's add did not benefit the borrower");
                 uint256 snap = vm.snapshotState();
                 Outcome memory o = _runFor(_strangerAddRun(kind, theta, add));
@@ -335,7 +359,7 @@ contract FairnessThirdPartyTest is FairnessHarness {
     }
 
     /// forge-config: default.fuzz.runs = 64
-    /// @notice F2.13 band off, over any trigger, any add and two prints: the stranger's add never leaves the borrower worse off.
+    /// @notice F2.13 band off, over any trigger, any add and two prints on N1's paths: the stranger's add never leaves the borrower worse off.
     function testFuzz_F2_13_StrangerAdd_BandOff_BorrowerNeverWorse(uint256 thetaBps, uint256 addBps, uint256 p1, uint256 p2) public {
         thetaBps = bound(thetaBps, 3000, 9500);
         addBps = bound(addBps, 1, 20000);
@@ -346,6 +370,7 @@ contract FairnessThirdPartyTest is FairnessHarness {
         uint256 units = FullMath.mulDiv(_units(D, thetaBps), addBps, 10000);
         (rb.act, rb.actAt, rb.actAmount) = (Act.StrangerAdd, 0, units == 0 ? 1 : units);
         (Outcome memory a, Outcome memory b) = _pairOf(ra, rb);
+        if (!_nonDecreasingAfterClose(path, a, b)) return;
         assertGe(_wealth(b), _wealth(a), "F2.13: the stranger's add left the borrower worse off");
     }
 

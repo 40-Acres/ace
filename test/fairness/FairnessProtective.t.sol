@@ -8,9 +8,10 @@ import {FairnessHarness} from "./FairnessHarness.sol";
 /// @notice Family F1, protective actions protect: a bigger pledge, an add to a live loan or a partial repay never raises the lender's shortfall.
 /// @notice An add cures distress; a repay never costs the borrower more than its face; a lender's added deposit leaves the other parties untouched.
 /// @dev Seizure-marked rows value the seized units at the print that settled them, the lender who sells at seizure; end-marked rows, the one who holds.
-/// @dev The #933 seizure rows clamp each trigger to `price / k`: past `k` coverage lines the in-term take is capped there, and that residual is ruled.
+/// @dev N1, the stop-loss residual: settlement at the record is a forced sale, so the recorded rows run on paths that never fall after the earlier close.
+/// @dev Their paths are HELD drops: par, then one level to the end, at a level between the two triggers, under both, and deep enough to short the lot.
 contract FairnessProtectiveTest is FairnessHarness {
-    /// @dev The pledge grid: (the baseline's trigger, the bigger lot in bps of the baseline's), each crossed by the path before expiry.
+    /// @dev The pledge grid: (the baseline's trigger, the bigger lot in bps of the baseline's).
     function _pledgeCase(uint256 i) internal pure returns (uint256 thetaBps, uint256 pledgeBps) {
         if (i == 0) return (9000, 15000);
         if (i == 1) return (8000, 12500);
@@ -25,59 +26,77 @@ contract FairnessProtectiveTest is FairnessHarness {
         return (8000, 4000);
     }
 
+    /// @dev N1's held levels for a pair whose triggers are `hiBps` and `loBps`: between them, under both, and deep enough to short the lot.
+    function _heldLevel(uint256 j, uint256 hiBps, uint256 loBps) internal pure returns (uint256) {
+        if (j == 0) return (hiBps + loBps) / 2;
+        if (j == 1) return loBps - 500;
+        return 2000;
+    }
+
+    /// @dev The pair on the declining glide, for the classes N1 does not restrict.
     function _pledgePair(Kind k, uint256 thetaBps, uint256 pledgeBps) internal returns (Outcome memory a, Outcome memory b) {
-        Run memory ra = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
-        Run memory rb = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
+        (a, b) = _pledgePairOn(k, thetaBps, pledgeBps, _glide(10000, 3000, GRID));
+    }
+
+    function _pledgePairOn(Kind k, uint256 thetaBps, uint256 pledgeBps, uint256[] memory path) internal returns (Outcome memory a, Outcome memory b) {
+        Run memory ra = _baseRun(k, thetaBps, path);
+        Run memory rb = _baseRun(k, thetaBps, path);
         rb.pledgeBps = pledgeBps;
         (a, b) = _pairOf(ra, rb);
+        if (k == Kind.BandOff) assertTrue(_nonDecreasingAfterClose(path, a, b), "fixture: N1, the path never falls after the earlier close");
     }
 
     function _repayPair(Kind k, uint256 thetaBps, uint256 repayBps, Act act) internal returns (Outcome memory a, Outcome memory b) {
-        Run memory ra = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
-        Run memory rb = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
+        (a, b) = _repayPairOn(k, thetaBps, repayBps, act, _glide(10000, 3000, GRID));
+    }
+
+    function _repayPairOn(Kind k, uint256 thetaBps, uint256 repayBps, Act act, uint256[] memory path) internal returns (Outcome memory a, Outcome memory b) {
+        Run memory ra = _baseRun(k, thetaBps, path);
+        Run memory rb = _baseRun(k, thetaBps, path);
         (rb.act, rb.actAt, rb.actAmount) = (act, 0, D * repayBps / 10000);
         (a, b) = _pairOf(ra, rb);
+        if (k == Kind.BandOff) assertTrue(_nonDecreasingAfterClose(path, a, b), "fixture: N1, the path never falls after the earlier close");
     }
 
     /* ================================ F1.1 pledge more at open ================================ */
 
-    /// @notice F1.1 at seizure: a bigger lot never raises the selling lender's shortfall, triggers clamped to `max(trigger, price / k)`, the ruled cap.
+    /// @notice F1.1 at seizure: a bigger lot never raises the selling lender's shortfall, on paths that never fall after the earlier close.
     function test_F1_1_PledgeMore_Recorded_LenderShortfallAtSeizure() public {
-        if (!FIXED_933) return;
         for (uint256 i; i < 3; ++i) {
             (uint256 theta, uint256 pledge) = _pledgeCase(i);
-            (Outcome memory a, Outcome memory b) = _pledgePair(Kind.BandOff, theta, pledge);
-            assertTrue(a.finalized && b.finalized, "fixture: both runs reach seizure before expiry");
-            uint256 tol = _gridTol(D, GRID, theta * 10000 / pledge);
-            assertLe(_clampedShortfall(b), _clampedShortfall(a) + tol, "F1.1: the bigger pledge left the selling lender shorter");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, theta, theta * 10000 / pledge);
+                (Outcome memory a, Outcome memory b) = _pledgePairOn(Kind.BandOff, theta, pledge, _dropTo(level, 4));
+                assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle), "F1.1: the bigger pledge left the selling lender shorter");
+            }
         }
     }
 
-    /// @notice F1.1 at seizure on the TRIGGER arm, unclamped: a bigger lot that stays inside `k` lines never leaves the selling lender shorter.
-    /// @dev The grid above puts every bigger lot past `k` lines, so the clamp nets each one; here both triggers sit over `price / k`, asserted.
-    function test_F1_1_PledgeMoreInsideKLines_Recorded_LenderShortfallAtSeizure_Unclamped() public {
-        if (!FIXED_933) return;
+    /// @notice F1.1 at seizure, the bigger lot inside `k` lines: the same restricted comparison at the smaller pledges.
+    function test_F1_1_PledgeMoreInsideKLines_Recorded_LenderShortfallAtSeizure() public {
         uint256[2] memory thetas = [uint256(9000), 8500];
         uint256[2] memory pledges = [uint256(12000), 11500];
-        uint256 clamp = FullMath.mulDiv(par, 1e18, K);
         for (uint256 i; i < 2; ++i) {
-            (Outcome memory a, Outcome memory b) = _pledgePair(Kind.BandOff, thetas[i], pledges[i]);
-            assertTrue(a.finalized && b.finalized, "fixture: both runs reach seizure before expiry");
-            assertGe(FullMath.mulDivRoundingUp(K * b.debtAtClose, S, b.lot * 1e18), clamp, "fixture: the bigger lot's trigger sits over price / k");
-            assertGe(FullMath.mulDivRoundingUp(K * a.debtAtClose, S, a.lot * 1e18), clamp, "fixture: and so does the baseline's");
-            assertGt(b.pot, a.pot, "the bigger lot's take is bigger: the take follows the trigger");
-            uint256 tol = _gridTol(D, GRID, thetas[i] * 10000 / pledges[i]);
-            assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle) + tol, "F1.1: the bigger pledge left the selling lender shorter");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, thetas[i], thetas[i] * 10000 / pledges[i]);
+                (Outcome memory a, Outcome memory b) = _pledgePairOn(Kind.BandOff, thetas[i], pledges[i], _dropTo(level, 4));
+                assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle), "F1.1: the bigger pledge left the selling lender shorter");
+            }
         }
     }
 
-    /// @notice F1.1 for the lender who holds what it seized: the bigger pledge never leaves it shorter at the path's end.
+    /// @notice F1.1 for the lender who holds what it seized: the bigger pledge never leaves it shorter at the path's end, restricted as above.
     function test_F1_1_PledgeMore_Recorded_HoldingLenderShortfall() public {
         for (uint256 i; i < 3; ++i) {
             (uint256 theta, uint256 pledge) = _pledgeCase(i);
-            (Outcome memory a, Outcome memory b) = _pledgePair(Kind.BandOff, theta, pledge);
-            assertTrue(a.finalized && b.finalized, "fixture: both runs reach seizure before expiry");
-            assertLe(_shortfall(b, Mark.End), _shortfall(a, Mark.End), "F1.1: the bigger pledge left the holding lender shorter");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, theta, theta * 10000 / pledge);
+                (Outcome memory a, Outcome memory b) = _pledgePairOn(Kind.BandOff, theta, pledge, _dropTo(level, 4));
+                assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                assertLe(_shortfall(b, Mark.End), _shortfall(a, Mark.End), "F1.1: the bigger pledge left the holding lender shorter");
+            }
         }
     }
 
@@ -93,44 +112,46 @@ contract FairnessProtectiveTest is FairnessHarness {
     /* ================================ F1.1d add collateral to a live loan ================================ */
 
     /// @dev The F1.1 grid's bigger lot reached by an add after the first print, at par, in place of a bigger pledge at the open.
-    function _addPair(Kind k, uint256 thetaBps, uint256 pledgeBps, Act act) internal returns (Outcome memory a, Outcome memory b) {
-        Run memory ra = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
-        Run memory rb = _baseRun(k, thetaBps, _glide(10000, 3000, GRID));
+    function _addPair(Kind k, uint256 thetaBps, uint256 pledgeBps, Act act, uint256[] memory path) internal returns (Outcome memory a, Outcome memory b) {
+        Run memory ra = _baseRun(k, thetaBps, path);
+        Run memory rb = _baseRun(k, thetaBps, path);
         (rb.act, rb.actAt, rb.actAmount) = (act, 0, FullMath.mulDiv(_units(D, thetaBps), pledgeBps - 10000, 10000));
         (a, b) = _pairOf(ra, rb);
+        assertTrue(_nonDecreasingAfterClose(path, a, b), "fixture: N1, the path never falls after the earlier close");
     }
 
-    /// @notice F1.1d at seizure: an add by the holder or a stranger never raises the selling lender's shortfall, triggers clamped to `max(trigger, price / k)`.
-    /// @notice The take is the ruled capped take on the lot after the add, so the add's lower trigger is what the lender is whole at, down to `price / k`.
+    /// @notice F1.1d at seizure: an add by the holder or a stranger never raises the selling lender's shortfall, on N1's restricted paths.
+    /// @notice The take after the add is the debt at the record on the lot after the add, never under the need, never past the lot less the sliver.
     function test_F1_1d_AddCollateral_Recorded_LenderShortfallAtSeizure() public {
         for (uint256 j; j < 2; ++j) {
             Act act = j == 0 ? Act.AddCollateral : Act.StrangerAdd;
             for (uint256 i; i < 3; ++i) {
                 (uint256 theta, uint256 pledge) = _pledgeCase(i);
-                (Outcome memory a, Outcome memory b) = _addPair(Kind.BandOff, theta, pledge, act);
-                assertTrue(a.finalized && b.finalized, "fixture: both runs reach seizure before expiry");
-                assertEq(b.pot, _cappedTake(b.lot, b.debtAtClose), "F1.1d: the take after the add is not the ruled capped take");
-                uint256 tol = _gridTol(D, GRID, theta * 10000 / pledge);
-                assertLe(_clampedShortfall(b), _clampedShortfall(a) + tol, "F1.1d: the add left the selling lender shorter");
+                for (uint256 l; l < 3; ++l) {
+                    uint256 level = _heldLevel(l, theta, theta * 10000 / pledge);
+                    (Outcome memory a, Outcome memory b) = _addPair(Kind.BandOff, theta, pledge, act, _dropTo(level, 4));
+                    assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                    assertEq(b.pot, _takeAtRecord(b.lot, b.debtAtClose, b.settlePx), "F1.1d: the take after the add is not the debt at the record");
+                    assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle), "F1.1d: the add left the selling lender shorter");
+                }
             }
         }
     }
 
-    /// @notice F1.1d inside `k` lines, unclamped: an add that keeps the trigger over `price / k` raises the take with it, and the lender is whole at it.
-    function test_F1_1d_AddInsideKLines_Recorded_LenderShortfallAtSeizure_Unclamped() public {
+    /// @notice F1.1d with the added lot inside `k` lines: the same restricted comparison, and the same take at the record.
+    function test_F1_1d_AddInsideKLines_Recorded_LenderShortfallAtSeizure() public {
         uint256[2] memory thetas = [uint256(9000), 8500];
         uint256[2] memory pledges = [uint256(12000), 11500];
-        uint256 clamp = FullMath.mulDiv(par, 1e18, K);
         for (uint256 j; j < 2; ++j) {
             Act act = j == 0 ? Act.AddCollateral : Act.StrangerAdd;
             for (uint256 i; i < 2; ++i) {
-                (Outcome memory a, Outcome memory b) = _addPair(Kind.BandOff, thetas[i], pledges[i], act);
-                assertTrue(a.finalized && b.finalized, "fixture: both runs reach seizure before expiry");
-                assertGe(FullMath.mulDivRoundingUp(K * b.debtAtClose, S, b.lot * 1e18), clamp, "fixture: the added lot's trigger sits over price / k");
-                assertGt(b.pot, a.pot, "F1.1d: the add's lower trigger did not raise the take");
-                assertEq(b.pot, _cappedTake(b.lot, b.debtAtClose), "F1.1d: the take after the add is not the ruled capped take");
-                uint256 tol = _gridTol(D, GRID, thetas[i] * 10000 / pledges[i]);
-                assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle) + tol, "F1.1d: the add left the selling lender shorter");
+                for (uint256 l; l < 3; ++l) {
+                    uint256 level = _heldLevel(l, thetas[i], thetas[i] * 10000 / pledges[i]);
+                    (Outcome memory a, Outcome memory b) = _addPair(Kind.BandOff, thetas[i], pledges[i], act, _dropTo(level, 4));
+                    assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                    assertEq(b.pot, _takeAtRecord(b.lot, b.debtAtClose, b.settlePx), "F1.1d: the take after the add is not the debt at the record");
+                    assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle), "F1.1d: the add left the selling lender shorter");
+                }
             }
         }
     }
@@ -147,6 +168,7 @@ contract FairnessProtectiveTest is FairnessHarness {
                 (rb.act, rb.actAt, rb.actAmount) = (act, 1, FullMath.mulDiv(_units(D, 9000), 500 + 500 * i, 10000));
                 (Outcome memory a, Outcome memory b) = _pairOf(ra, rb);
                 assertTrue(a.finalized && !b.finalized, "fixture: the baseline is seized inside the term and the add cures it");
+                assertTrue(_nonDecreasingAfterClose(ra.path, a, b), "fixture: N1, the path never falls after the earlier close");
                 assertGe(_wealthNetOfAdds(b), _wealth(a), "F1.7: the cure left the borrower worse off");
             }
         }
@@ -170,24 +192,28 @@ contract FairnessProtectiveTest is FairnessHarness {
 
     /* ================================ F1.2 partial repay ================================ */
 
-    /// @notice F1.2 at seizure: a partial repay never raises the selling lender's shortfall, triggers clamped to `max(trigger, price / k)`, the ruled cap.
+    /// @notice F1.2 at seizure: a partial repay never raises the selling lender's shortfall, on paths that never fall after the earlier close.
     function test_F1_2_PartialRepay_Recorded_LenderShortfallAtSeizure() public {
-        if (!FIXED_933) return;
         for (uint256 i; i < 4; ++i) {
             (uint256 theta, uint256 repay) = _repayCase(i);
-            (Outcome memory a, Outcome memory b) = _repayPair(Kind.BandOff, theta, repay, Act.Repay);
-            assertTrue(a.finalized && b.finalized, "fixture: both runs reach seizure before expiry");
-            uint256 tol = _gridTol(D, GRID, theta * (10000 - repay) / 10000);
-            assertLe(_clampedShortfall(b), _clampedShortfall(a) + tol, "F1.2: the partial repay left the selling lender shorter");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, theta, theta * (10000 - repay) / 10000);
+                (Outcome memory a, Outcome memory b) = _repayPairOn(Kind.BandOff, theta, repay, Act.Repay, _dropTo(level, 4));
+                assertTrue(a.finalized, "fixture: the baseline is seized inside the term");
+                assertLe(_shortfall(b, Mark.Settle), _shortfall(a, Mark.Settle), "F1.2: the partial repay left the selling lender shorter");
+            }
         }
     }
 
-    /// @notice F1.2 for the lender who holds what it seized: a partial repay never leaves it shorter at the path's end.
+    /// @notice F1.2 for the lender who holds what it seized: a partial repay never leaves it shorter at the path's end, restricted as above.
     function test_F1_2_PartialRepay_Recorded_HoldingLenderShortfall() public {
         for (uint256 i; i < 4; ++i) {
             (uint256 theta, uint256 repay) = _repayCase(i);
-            (Outcome memory a, Outcome memory b) = _repayPair(Kind.BandOff, theta, repay, Act.Repay);
-            assertLe(_shortfall(b, Mark.End), _shortfall(a, Mark.End), "F1.2: the partial repay left the holding lender shorter");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, theta, theta * (10000 - repay) / 10000);
+                (Outcome memory a, Outcome memory b) = _repayPairOn(Kind.BandOff, theta, repay, Act.Repay, _dropTo(level, 4));
+                assertLe(_shortfall(b, Mark.End), _shortfall(a, Mark.End), "F1.2: the partial repay left the holding lender shorter");
+            }
         }
     }
 
@@ -215,20 +241,22 @@ contract FairnessProtectiveTest is FairnessHarness {
 
     /* ================================ F1.3 the borrower's own repay ================================ */
 
-    /// @notice F1.3: a repay never costs the borrower more than its face, so its wealth plus what it paid never falls.
+    /// @notice F1.3: a repay never costs the borrower more than its face, so its wealth plus what it paid never falls; band off on N1's held paths.
     function test_F1_3_Repay_BorrowerPaysAtMostItsFace() public {
-        for (uint256 k; k < 2; ++k) {
-            Kind kind = k == 0 ? Kind.BandOff : Kind.Recordless;
-            for (uint256 i; i < 4; ++i) {
-                (uint256 theta, uint256 repay) = _repayCase(i);
-                (Outcome memory a, Outcome memory b) = _repayPair(kind, theta, repay, Act.Repay);
+        for (uint256 i; i < 4; ++i) {
+            (uint256 theta, uint256 repay) = _repayCase(i);
+            (Outcome memory a, Outcome memory b) = _repayPair(Kind.Recordless, theta, repay, Act.Repay);
+            assertGe(_wealth(b) + b.spent, _wealth(a), "F1.3: the recordless repay cost the borrower more than its face");
+            for (uint256 j; j < 3; ++j) {
+                uint256 level = _heldLevel(j, theta, theta * (10000 - repay) / 10000);
+                (a, b) = _repayPairOn(Kind.BandOff, theta, repay, Act.Repay, _dropTo(level, 4));
                 assertGe(_wealth(b) + b.spent, _wealth(a), "F1.3: the repay cost the borrower more than its face");
             }
         }
     }
 
     /// forge-config: default.fuzz.runs = 64
-    /// @notice F1.3 band off, over any trigger, repay and two prints.
+    /// @notice F1.3 band off, over any trigger, repay and two prints, on N1's paths: none that falls after the earlier close.
     function testFuzz_F1_3_Repay_BandOff_BorrowerPaysAtMostItsFace(uint256 thetaBps, uint256 repayBps, uint256 p1, uint256 p2) public {
         thetaBps = bound(thetaBps, 3000, 9500);
         repayBps = bound(repayBps, 100, 8000);
@@ -238,6 +266,7 @@ contract FairnessProtectiveTest is FairnessHarness {
         Run memory rb = _baseRun(Kind.BandOff, thetaBps, path);
         (rb.act, rb.actAt, rb.actAmount) = (Act.Repay, 0, D * repayBps / 10000);
         (Outcome memory a, Outcome memory b) = _pairOf(ra, rb);
+        if (!_nonDecreasingAfterClose(path, a, b)) return;
         assertGe(_wealth(b) + b.spent, _wealth(a), "F1.3: the repay cost the borrower more than its face");
     }
 

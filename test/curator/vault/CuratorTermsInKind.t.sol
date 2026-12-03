@@ -72,15 +72,18 @@ contract CuratorTermsInKindTest is AceVaultBaseRig {
             vault: predicted,
             ace: address(ace),
             asset: address(usdc),
+            settings: address(0),
             minPrincipal: MIN_P,
             coverageWad: COVERAGE,
             timelock: ROW_LOCK,
             minTenor: RAIL_MIN,
-            maxTenor: termsMax
+            maxTenor: termsMax,
+            door: false,
+            inKind: true
         });
         t = new CuratorTerms(c, l);
         ProductConfig memory pc = _pc();
-        (pc.terms, pc.inKind) = (address(t), true);
+        pc.terms = address(t);
         VaultSeed.fund(_cfg(), predicted);
         v = new AceVault(_cfg(), pc, _listing(predicted, _caps(ROW_CAP, 0, UNCAPPED)), "Curated in kind", "ckVLT");
         assertEq(address(v), predicted, "rig: the vault landed off its predicted address");
@@ -168,18 +171,21 @@ contract CuratorTermsInKindTest is AceVaultBaseRig {
         uint256 loanId = _borrow();
         _warpBy(1 days);
         assertLt(_now(), read.loan(loanId).expiry, "premise: inside the term");
+        uint256 price = _marketOf(loanId).price;
+        uint256 rest = record.minPrice(address(usdc), address(coll));
+        record.setMinPrice(price * 3 / 4); // the seizure prints under the price
         record.setBelow(true);
         assertEq(read.loan(loanId).closedAt, 0, "a distressed loan closed with nobody calling");
-        uint256 price = _marketOf(loanId).price;
-        uint256 need = Math.mulDiv(read.claimOf(ace.loanMarket(loanId), loanId), Q96, price, Math.Rounding.Ceil);
-        uint256 line = Math.mulDiv(COVERAGE * read.debtOf(loanId), Q96, price * 1e18, Math.Rounding.Ceil) + 1;
-        uint256 take = Math.min(line, Math.mulDiv(UNITS, 1e18, COVERAGE, Math.Rounding.Ceil));
+        uint256 claim = read.claimOf(ace.loanMarket(loanId), loanId);
+        uint256 need = Math.mulDiv(claim, Q96, price, Math.Rounding.Ceil);
+        uint256 take = Math.max(need, Math.mulDiv(claim, Q96, price * 3 / 4, Math.Rounding.Ceil));
         assertGt(take, need, "premise: the in-term take exceeds the need, so it tells the two takes apart");
         uint256 units = _collect(loanId);
         record.setBelow(false);
+        record.setMinPrice(rest);
         assertEq(uint256(read.loan(loanId).closedAt), _now(), "the collect did not settle the distressed loan now");
         uint256 left = read.unitsOwedOf(loanId, borrower);
-        assertEq(units, take, "the in-term take is not the coverage line capped at the lot over k");
+        assertEq(units, take, "the in-term take is not the debt at the record");
         assertGt(left, 0, "an in-term settle took the borrower's whole pledge");
         assertEq(units + left, UNITS, "the pot and the borrower's credit do not sum to the pledge");
         assertEq(read.invPotOf(ace.loanMarket(loanId), loanId), 0, "part of the pot stayed at the hub");

@@ -3,6 +3,7 @@ pragma solidity 0.8.36;
 
 import {WarpClock} from "../utils/WarpClock.sol";
 import {Ace} from "../../src/ace/hub/Ace.sol";
+import {Constants} from "../../src/ace/hub/Constants.sol";
 import {MarketParams, OpenBounds} from "../../src/ace/hub/Types.sol";
 import {LoanClosed, NotExpired} from "../../src/ace/hub/Settlement.sol";
 import {ZeroPrincipal} from "../../src/ace/hub/Borrower.sol";
@@ -206,9 +207,9 @@ contract AceExpiryRolloverTest is WarpClock {
         assertEq(read.loanCount(), n, "NO new loan: the policy was never consulted");
     }
 
-    // ============ R13. forceClose settles whatever the record answers ============
+    // ============ R13. forceClose settles whatever the record answers, once the grace has run ============
 
-    /// @notice R13: a REVERTING record leaves an expired loan settleable: `forceClose` calls no record.
+    /// @notice R13: a REVERTING record leaves an expired loan settleable once the grace has run: its read holds the door, never bricks it.
     function test_R13_ForceClose_StillSettles_WhenTheRecordReverts() public {
         MockRevertingRecord sick = new MockRevertingRecord(address(usdc), address(vault));
         MarketParams memory p = _params();
@@ -217,7 +218,7 @@ contract AceExpiryRolloverTest is WarpClock {
         _deposit(mid, TOP);
         uint256 loanId = _openOn(mid, P, TEN7);
         sick.setRevoked(true);
-        _warpTo(uint256(read.loan(loanId).expiry) + 1);
+        _warpTo(uint256(read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         uint256 n = read.loanCount();
 
         _forceClose(keeper, loanId);
@@ -227,11 +228,11 @@ contract AceExpiryRolloverTest is WarpClock {
         assertEq(read.loanCount(), n, "and no loan id was consumed");
     }
 
-    /// @notice R13d: a record answering EMPTY leaves an expired loan settleable: `forceClose` settles whatever the record answers.
+    /// @notice R13d: a record answering EMPTY leaves an expired loan settleable once the grace has run.
     function test_R13d_ForceClose_StillSettles_WhenTheRecordAnswersEmpty() public {
         (uint256 loanId, MockRevertingRecord rec) = _decayingRecordLoan();
         rec.setAnswerMode(1);
-        _warpTo(uint256(read.loan(loanId).expiry) + 1);
+        _warpTo(uint256(read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         uint256 n = read.loanCount();
 
         _forceClose(keeper, loanId);
@@ -241,11 +242,11 @@ contract AceExpiryRolloverTest is WarpClock {
         assertEq(read.loanCount(), n, "and no loan id was consumed");
     }
 
-    /// @notice R13e: a 31-byte answer from the record is the same: `forceClose` settles whatever the record answers.
+    /// @notice R13e: a 31-byte answer from the record is the same: `forceClose` settles once the grace has run.
     function test_R13e_ForceClose_StillSettles_WhenTheRecordAnswersShort() public {
         (uint256 loanId, MockRevertingRecord rec) = _decayingRecordLoan();
         rec.setAnswerMode(2);
-        _warpTo(uint256(read.loan(loanId).expiry) + 1);
+        _warpTo(uint256(read.loan(loanId).expiry) + Constants.SETTLE_DARK_GRACE);
         uint256 n = read.loanCount();
 
         _forceClose(keeper, loanId);

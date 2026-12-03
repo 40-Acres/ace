@@ -6,8 +6,11 @@ import {Ace} from "../../src/ace/hub/Ace.sol";
 import {MarketParams} from "../../src/ace/hub/Types.sol";
 import {AceLens} from "../../src/ace/lens/AceLens.sol";
 import {IPersistenceRecord} from "../../src/interfaces/IPersistenceRecord.sol";
+import {OracleRecord} from "../../src/oracle/OracleRecord.sol";
+import {MockAggregatorV3} from "../mocks/MockAggregatorV3.sol";
 import {MockERC20} from "../mocks/MockERC20.sol";
 import {MockPersistenceRecord} from "../mocks/MockPersistenceRecord.sol";
+import {CostlyRecord} from "../mocks/UntrustedDependencyMocks.sol";
 import {MockStakeVault} from "../mocks/MockStakeVault.sol";
 import {AceFixtures} from "../utils/AceFixtures.sol";
 import {ShapedRecord} from "./AceP11GenesisInterview.t.sol";
@@ -110,6 +113,44 @@ contract AceLensRecordFitTest is Test {
         _expectTheSixReads(real);
         (bool supported,) = lens.recordFitFor(real, address(usdc), address(coll));
         assertTrue(supported, "the venue record is supported");
+    }
+
+    /// @dev A source whose `minPrice` costs more than the hub's `POLICY_GAS` is not supported: every settlement and crank reads it under that budget.
+    /// @dev The same source made cheap is supported at its price, so the budget alone decides.
+    function test_Supported_ReadsTheMinimumUnderThePolicyBudget() public {
+        CostlyRecord costly = new CostlyRecord(address(usdc), address(coll));
+        costly.setMinPrice(1.5e18);
+        costly.setRounds(20_000);
+        (, uint256 gasUsed) = _costOfMinPrice(costly);
+        assertGt(gasUsed, ace.POLICY_GAS(), "PREMISE: the minimum costs more than the hub's policy budget");
+        (bool supported, uint256 price) = lens.recordFitFor(address(costly), address(usdc), address(coll));
+        assertFalse(supported, "a minimum over the policy budget is not supported");
+        assertEq(price, 0, "and prices nothing");
+
+        costly.setRounds(0);
+        (supported, price) = lens.recordFitFor(address(costly), address(usdc), address(coll));
+        assertTrue(supported, "the same source inside the budget is supported");
+        assertEq(price, 1.5e18, "at its minimum");
+    }
+
+    /// @dev A normal oracle record reads inside the budget: supported, at the minimum it answers.
+    function test_Supported_ANormalOracleRecordKeepsItsPrice() public {
+        vm.warp(365 days);
+        MockAggregatorV3 feed = new MockAggregatorV3(8);
+        feed.push(2000e8);
+        OracleRecord rec = new OracleRecord(address(feed), address(usdc), address(coll), 1 hours);
+        uint256 want = rec.minPrice(address(usdc), address(coll));
+        assertGt(want, 0, "PREMISE: the oracle record answers a price");
+        (bool supported, uint256 price) = lens.recordFitFor(address(rec), address(usdc), address(coll));
+        assertTrue(supported, "a normal oracle record is supported");
+        assertEq(price, want, "at the minimum it answers");
+    }
+
+    /// @dev The gas one `minPrice` read of `r` costs, measured on a plain call.
+    function _costOfMinPrice(CostlyRecord r) internal view returns (uint256 answer, uint256 gasUsed) {
+        uint256 g = gasleft();
+        answer = r.minPrice(address(usdc), address(coll));
+        gasUsed = g - gasleft();
     }
 
     /// @dev A record declaring a unit scale other than the hub's frame is refused by both; one declaring the frame is admitted by both.

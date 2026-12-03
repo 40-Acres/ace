@@ -31,6 +31,8 @@ contract HostileTerms is IVaultTerms {
     uint256 public word;
     bool public revertBefore;
     bool public revertAfter;
+    address public modeDoor; // the door `vaultMode` names; zero is none
+    uint256 public modeFlags; // the flags `vaultMode` answers; with no door, zero is hub-ask
 
     error WriteRefused();
 
@@ -48,6 +50,15 @@ contract HostileTerms is IVaultTerms {
 
     function setWrites(bool before_, bool after_) external {
         (revertBefore, revertAfter) = (before_, after_);
+    }
+
+    /// @dev The mode the vault's constructor reads once, set before the vault is built.
+    function setMode(address door, uint256 flags) external {
+        (modeDoor, modeFlags) = (door, flags);
+    }
+
+    function vaultMode() external view returns (address, uint256) {
+        return (modeDoor, modeFlags);
     }
 
     function VAULT() external view returns (address) {

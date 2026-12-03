@@ -2,7 +2,7 @@
 //
 // `forceClose` is the one settle verb at tenor. From a loan's expiry second it settles the loan whatever the record, the
 // quote, the collateral, the lender or the treasury do, and only the caller's own gas limit can refuse it. It asks no roll
-// policy (Extend.spec `forceCloseAsksNoPolicy`). BAND ON (#944, #945) it reads the record's price under the policy budget,
+// policy (Extend.spec `forceCloseAsksNoPolicy`). In a RECORDED market, band on or off (#944, #945, #1000), it reads the record's price under the policy budget,
 // and a DARK answer refuses until `SETTLE_DARK_GRACE` past expiry: that is the one refusal the rule admits, and a live
 // answer inside the grace must still settle. The read is summarized as any answer, never reverting, recorded in persistent
 // ghosts so the assert can see what a reverted call read; its gas floor is assumed met, as the push's is. Its other external calls are the custodian's
@@ -47,7 +47,7 @@ methods {
 
     function settleDarkGrace() external returns (uint256) envfree; // AceHarness: Constants.SETTLE_DARK_GRACE
 
-    // the band-on settlement's record read: any answer, never reverting, RECORDED; the gas floor before it is assumed met
+    // a recorded settlement's record read: any answer, never reverting, RECORDED; the gas floor before it is assumed met
     function Borrower.cappedPrice(AceHarness.Cfg memory c) internal returns (bool, uint256) => readAsked();
     function marketUnsoldUnitsOf(bytes32) external returns (uint256) envfree; // AceHarness
     function marketPotCountsOf(bytes32) external returns (uint256, uint256) envfree; // AceHarness
@@ -81,7 +81,7 @@ function mulDivUpChecked(uint256 a, uint256 b, uint256 d) returns uint256 {
     return require_uint256(r);
 }
 
-// the band-on read, RECORDED in persistent ghosts so a reverted call still says what it read
+// the recorded settlement's read, RECORDED in persistent ghosts so a reverted call still says what it read
 persistent ghost bool readSeen;
 persistent ghost bool readOk;
 persistent ghost uint256 readWord;
@@ -130,13 +130,12 @@ rule forceCloseMustExecute(env e, uint256 id) {
     uint256 unsoldPots; uint256 settledPots;
     unsoldPots, settledPots = marketPotCountsOf(m);
     require loanPotOf(id) < 2^254 && marketUnsoldUnitsOf(m) < 2^254 && unsoldPots < 2^127 && settledPots < 2^127;
-    bool bandOn = marketBandBpsOf(m) != 0; // read BEFORE the call: a later call resets lastReverted
-    mathint graceEnd = to_mathint(loanExpiryOf(id)) + to_mathint(settleDarkGrace());
+    mathint graceEnd = to_mathint(loanExpiryOf(id)) + to_mathint(settleDarkGrace()); // read BEFORE the call: a later call resets lastReverted
     forceClose@withrevert(e, id);
     bool refused = lastReverted;
-    // THE ONE ALLOWED WAIT: a band-on market whose record read DARK holds the door until SETTLE_DARK_GRACE past expiry; a
-    // live read inside the grace must still settle
-    bool darkWait = bandOn && readSeen && (!readOk || readWord == 0) && to_mathint(e.block.timestamp) < graceEnd;
+    // THE ONE ALLOWED WAIT: a recorded market, band on or off, whose record read DARK holds the door until SETTLE_DARK_GRACE
+    // past expiry; a live read inside the grace must still settle. A recordless market reads nothing, so never waits.
+    bool darkWait = readSeen && (!readOk || readWord == 0) && to_mathint(e.block.timestamp) < graceEnd;
     assert !refused || darkWait, "forceClose refused a matured loan";
     assert !refused => closedAtOf(id) != 0, "forceClose returned without closing the loan";
 }

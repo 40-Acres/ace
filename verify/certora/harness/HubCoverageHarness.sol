@@ -108,7 +108,7 @@ contract HubCoverageHarness is Ace {
         return (M.p.deleverageFloorEpsBps, M.p.deleverageBandBps, M.p.deleverageTargetBps, M.p.deleverageStopBps, M.p.deleverageProtocolBps);
     }
 
-    /// @notice How long past expiry a band-on market's dark record holds the settle doors.
+    /// @notice How long past expiry a recorded market's dark record holds the settle doors.
     function settleDarkGrace() external pure returns (uint256) {
         return Constants.SETTLE_DARK_GRACE;
     }

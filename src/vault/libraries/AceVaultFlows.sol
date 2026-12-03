@@ -22,6 +22,7 @@ import {IAceVaultOps} from "../../interfaces/IAceVaultOps.sol";
 import {IPersistenceRecord} from "../../interfaces/IPersistenceRecord.sol";
 import {IVaultTerms, Lend, RefinanceRequest} from "../../interfaces/IVaultTerms.sol";
 import {AceVaultCaps} from "./AceVaultCaps.sol";
+import {AceVaultInKind} from "./AceVaultInKind.sol";
 import {AceVaultNav} from "./AceVaultNav.sol";
 import {AceVaultTail} from "./AceVaultTail.sol";
 
@@ -41,7 +42,7 @@ struct BorrowRequest {
     address collateral;
     uint256 units;
     uint256 principal;
-    uint64 tenor; // zero takes the market's shortest
+    uint64 tenor; // zero takes the terms' default: the market's shortest, or a week under the stocks terms
     uint256 minPayout; // the least cash the borrower accepts, held by the hub's open
     uint256 minBufferWad; // the least gap between the market's price and the loan's trigger, where a product passes it on
     uint64 deadline; // the latest second the open may land, or zero for none
@@ -141,9 +142,15 @@ library AceVaultFlows {
     error PledgeArrivedShort(); // fewer collateral units landed than the terms pledge
     error OverLendable(); // the placement passes what the requests' hold leaves lendable
     error OverCap(); // the placement passes the collateral's cap room
+    error NotGuardian(); // the vault's own error, raised here by its forwarded exemption
+    error PotsMoved(uint256 settledPots); // the vault's own error, raised here by its forwarded exemption
+    error RecoveriesNoExemption(); // the vault's own error, raised here by its forwarded exemption
 
     /// @notice `borrow` lent: the loan, its market, who took it, and what it paid.
     event Borrowed(uint256 indexed loanId, bytes32 indexed market, address indexed borrower, uint256 units, uint256 principal, uint256 payout);
+
+    /// @notice The guardian exempted the pots standing now: the vault's own event, emitted here by its forwarded exemption.
+    event DeadPotsExempted(uint256 unsold, uint256 settled);
 
     uint256 internal constant MIN_SEED = 1e4; // the least genesis seed, in atoms; the vault's `MIN_SEED`, here so a deploy can name it
     uint256 internal constant VIRTUAL_SHARES = 1e6; // the vault's share offset, 10 ** its `_decimalsOffset`
@@ -232,7 +239,7 @@ library AceVaultFlows {
     /* ============================== THE LOAN END ============================== */
 
     /// @notice End a vault loan before its pot is collected: `forceClose` from expiry, `finalize` on distress before it; a loan already ended is tolerated.
-    /// @notice A band-on loan whose record is dark, or a limit short of its record read, is SKIPPED, not bubbled: one loan never holds a batch.
+    /// @notice A recorded loan whose record is dark, or a limit short of its record read, is SKIPPED, not bubbled: one loan never holds a batch.
     /// @dev A skipped loan stays live, so the batch's collect finds no pot for it and pays zero; a later batch ends it.
     function endLoan(address ace, uint256 loanId) internal {
         (bool ok, bytes memory err) = ace.call(abi.encodeWithSelector(IAceSettle.forceClose.selector, loanId));
@@ -246,19 +253,23 @@ library AceVaultFlows {
     /* ============================== DOOR MODE ============================== */
 
     /// @notice End each named loan of this vault's and hand its pot to the door, booked at its claim, or whole with no record; an empty or taken pot is zero.
+    /// @notice In recoveries mode a pot handed over also opens the tracker's batch at this block, which the door pays: entry shuts for the rest of it.
     /// @dev Behind the wrapper's door check and sync; it zeroes an exemption since voided.
     /// @return out The units each id handed over.
     function collectForfeited(uint256[] calldata ids) external returns (uint256[] memory out) {
         (address ace, address asset) = (AceVaultTail.ace(), AceVaultTail.asset());
         IAceLenderOps hub = IAceLenderOps(ace);
         VaultLayout storage $ = vaultLayout();
+        bool recoveries = AceVaultInKind.inKindLayout().recoveries != 0;
         out = new uint256[](ids.length);
         for (uint256 i; i < ids.length; ++i) {
             MarketParams memory mp = hub.idToMarketParams(hub.loanMarket(ids[i]));
             if (mp.lender != address(this) || mp.quote != asset) revert IAceVaultDoor.NotOurLoan();
             endLoan(ace, ids[i]);
             out[i] = _handOver(ace, ids[i]);
-            if (out[i] != 0) _book($, ace, ids[i], mp, out[i]);
+            if (out[i] == 0) continue;
+            _book($, ace, ids[i], mp, out[i]);
+            if (recoveries) AceVaultInKind.openBatch();
         }
         _voidStaleExemption(hub, asset, $);
     }
@@ -320,6 +331,26 @@ library AceVaultFlows {
         if (seizure.writeOffAt == 0) revert IAceVaultDoor.NothingDue();
         seizure.writeOffAt = 0;
         emit IAceVaultDoor.WriteOffRevoked(msg.sender, collateral);
+    }
+
+    /// @notice Exempt the pots and door goods standing now from the entry gate, for those that can never sell. GUARDIAN ONLY; none without one.
+    /// @notice Refuses `PotsMoved` if the settled count moved; a later settlement, a stranger's too, voids it. In hub-ask it marks the hold as a sync does.
+    /// @notice A recoveries vault refuses it `RecoveriesNoExemption`: an entrant it let in would share a recovery for a loss it never bore.
+    function exemptDeadPots(uint256 expectedSettled) external {
+        address guardian = AceVaultTail.guardian();
+        if (guardian == address(0) || msg.sender != guardian) revert NotGuardian();
+        if (AceVaultInKind.inKindLayout().recoveries != 0) revert RecoveriesNoExemption();
+        (address ace, address asset) = (AceVaultTail.ace(), AceVaultTail.asset());
+        (uint256 unsoldPots, uint256 settledPots) = IAceLenderOps(ace).lenderUnresolved(address(this), asset);
+        if (settledPots != expectedSettled) revert PotsMoved(settledPots);
+        VaultLayout storage $ = vaultLayout();
+        bool hubAsk = !AceVaultTail.inKind() && !AceVaultTail.door(); // a door vault never writes the hold, as no sync of its would clear it
+        if (hubAsk && AceVaultNav.unsold(unsoldPots, $.openSeized, settledPots, $.exemptSettled)) {
+            uint256 gross = IERC20(asset).balanceOf(address(this)) + IAceLenderOps(ace).lenderAssets(address(this), asset); // the vault's grossNav
+            if (AceVaultNav.lossMarks($.navMark, gross)) $.troughHold = AceVaultNav.TROUGH_MARKED; // the sync's mark rule, never its clear
+        }
+        $.exemptSettled = settledPots;
+        emit DeadPotsExempted(unsoldPots, settledPots);
     }
 
     /// @dev One loan's pot to the door, the caller; an empty pot is nothing to hand over.

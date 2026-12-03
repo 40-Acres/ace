@@ -159,6 +159,16 @@ rule theDoorCanReturnProceeds(env e, address c, uint256 cash, bool closes) {
     satisfy !lastReverted;
 }
 
+// witness: the guardian's exemption lands, so `exemptSettled` moving under the key rule above is reachable through the forward
+rule theGuardianCanExempt(env e, uint256 expectedSettled) {
+    scene(e);
+    require e.msg.sender == GUARDIAN() && GUARDIAN() != 0;
+
+    exemptDeadPots@withrevert(e, expectedSettled);
+
+    satisfy !lastReverted;
+}
+
 // ---- the requests, per holder ----
 
 // No verb but `lapseExit` moves a request its caller does not own, and the requests' total moves by exactly the caller's own.
